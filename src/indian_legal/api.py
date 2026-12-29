@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import csv
 import difflib
+import heapq
 import json
 import os
 import random
 import sqlite3
 import tempfile
+import threading
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Sequence
+from typing import Any, Iterable, Iterator, NamedTuple, Sequence
 
 from .aliases import ACT_ALIASES
 from .cache import get_data_dir
-from .db import get_connection
+from .db import get_connection, register_reset_callback
 from .progress import emit_status, format_size
 from .exceptions import (
     ActNotFoundError,
@@ -135,6 +137,121 @@ def list_acts(
     return [_row_to_act(r) for r in conn.execute(sql, params).fetchall()]
 
 
+def _char_trigrams(text: str) -> frozenset[str]:
+    """Return unique 3-char substrings for fast candidate pre-filtering."""
+    s = f" {text} "
+    if len(s) < 3:
+        return frozenset((s,)) if s.strip() else frozenset()
+    return frozenset(s[i : i + 3] for i in range(len(s) - 2))
+
+
+class _ActEntry(NamedTuple):
+    act_id: str
+    name_norm: str
+    name_year_norm: str
+    tokens: frozenset[str]
+    trigram_count: int
+    year_sort: int
+    is_active: bool
+
+
+class _ActIndex:
+    """Lightweight pre-normalized in-memory index for fast ``resolve_act()`` lookups."""
+
+    __slots__ = ("conn", "entries", "by_id", "by_name_year", "by_name", "trigram_postings")
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        rows = conn.execute(
+            "SELECT act_id, name_norm, name_year_norm, year, status FROM acts"
+        ).fetchall()
+        entries: list[_ActEntry] = []
+        by_id: dict[str, _ActEntry] = {}
+        by_name_year: dict[str, list[_ActEntry]] = {}
+        by_name: dict[str, list[_ActEntry]] = {}
+        trigram_postings: dict[str, list[int]] = {}
+        for idx_num, r in enumerate(rows):
+            aid = r["act_id"]
+            nn = r["name_norm"]
+            ny = r["name_year_norm"]
+            yr = int(r["year"] or 0)
+            active = r["status"] in ACTIVE_STATUSES
+            tris = _char_trigrams(nn) | _char_trigrams(ny)
+            entry = _ActEntry(
+                act_id=aid,
+                name_norm=nn,
+                name_year_norm=ny,
+                tokens=frozenset(nn.split()) if nn else frozenset(),
+                trigram_count=len(tris),
+                year_sort=yr,
+                is_active=active,
+            )
+            entries.append(entry)
+            by_id[aid.upper()] = entry
+            by_name_year.setdefault(ny, []).append(entry)
+            by_name.setdefault(nn, []).append(entry)
+            for tg in tris:
+                trigram_postings.setdefault(tg, []).append(idx_num)
+
+        for bucket in by_name_year.values():
+            bucket.sort(key=lambda e: -e.year_sort)
+        for bucket in by_name.values():
+            bucket.sort(key=lambda e: (not e.is_active, -e.year_sort))
+
+        self.entries = tuple(entries)
+        self.by_id = by_id
+        self.by_name_year = by_name_year
+        self.by_name = by_name
+        # Convert postings to compact tuples after construction.
+        self.trigram_postings = {k: tuple(v) for k, v in trigram_postings.items()}
+
+
+_ACT_INDEX_LOCK = threading.Lock()
+_ACT_INDEX_CACHE: _ActIndex | None = None
+
+
+def _reset_act_index() -> None:
+    """Clear the cached lightweight Act index (invoked on DB/corpus resets)."""
+    global _ACT_INDEX_CACHE
+    with _ACT_INDEX_LOCK:
+        _ACT_INDEX_CACHE = None
+
+
+register_reset_callback(_reset_act_index)
+
+
+def _get_act_index(conn: sqlite3.Connection) -> _ActIndex:
+    global _ACT_INDEX_CACHE
+    cached = _ACT_INDEX_CACHE
+    if cached is not None and cached.conn is conn:
+        return cached
+    with _ACT_INDEX_LOCK:
+        if _ACT_INDEX_CACHE is None or _ACT_INDEX_CACHE.conn is not conn:
+            _ACT_INDEX_CACHE = _ActIndex(conn)
+        return _ACT_INDEX_CACHE
+
+
+def _hydrate_acts(conn: sqlite3.Connection, ranked: list[tuple[str, float, str]]) -> list[dict]:
+    """Fetch full metadata rows only for the final ``top_k`` hits as fresh dicts."""
+    if not ranked:
+        return []
+    ids = [aid for aid, _, _ in ranked]
+    placeholders = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"SELECT * FROM acts WHERE act_id IN ({placeholders})", ids
+    ).fetchall()
+    by_id = {r["act_id"]: r for r in rows}
+    out: list[dict] = []
+    for aid, score, match_type in ranked:
+        row = by_id.get(aid)
+        if row is not None:
+            item = _row_to_act(row)
+            item["score"] = round(score, 3)
+            item["match_type"] = match_type
+            out.append(item)
+    return out
+
+
 def resolve_act(query: str, *, top_k: int = 5) -> list[dict]:
     """Find candidate Acts matching an ``act_id``, acronym, or approximate name.
 
@@ -152,82 +269,152 @@ def resolve_act(query: str, *, top_k: int = 5) -> list[dict]:
     if not raw or top_k <= 0:
         return []
     conn = get_connection()
+    idx = _get_act_index(conn)
     low = raw.lower()
     norm = normalize_act_name(raw)
     norm_yr = normalize_act_name_with_year(raw)
 
-    results: list[dict] = []
+    picked: list[tuple[str, float, str]] = []
     seen: set[str] = set()
 
-    def _push(row: sqlite3.Row, score: float, match_type: str) -> None:
-        aid = row["act_id"]
-        if aid in seen:
+    def _push(act_id: str, score: float, match_type: str) -> None:
+        if act_id in seen:
             return
-        seen.add(aid)
-        item = _row_to_act(row)
-        item["score"] = round(score, 3)
-        item["match_type"] = match_type
-        results.append(item)
+        seen.add(act_id)
+        picked.append((act_id, score, match_type))
 
-    # 1. Exact act_id match
+    # 1. Exact act_id match (O(1))
     if is_act_id(raw):
-        row = conn.execute(
-            "SELECT * FROM acts WHERE UPPER(act_id) = UPPER(?)", (raw,)
-        ).fetchone()
-        if row is not None:
-            _push(row, 1.0, "act_id")
-            return results[:top_k]
+        entry = idx.by_id.get(raw.upper())
+        if entry is not None:
+            _push(entry.act_id, 1.0, "act_id")
+            return _hydrate_acts(conn, picked[:top_k])
 
-    # 2. Curated alias match
+    # 2. Curated alias match (O(1))
     alias_id = ACT_ALIASES.get(low) or ACT_ALIASES.get(norm_yr) or ACT_ALIASES.get(norm)
-    if alias_id:
-        row = conn.execute("SELECT * FROM acts WHERE act_id = ?", (alias_id,)).fetchone()
-        if row is not None:
-            _push(row, 1.0, "alias")
+    if alias_id and alias_id.upper() in idx.by_id:
+        _push(idx.by_id[alias_id.upper()].act_id, 1.0, "alias")
+        if len(picked) >= top_k:
+            return _hydrate_acts(conn, picked[:top_k])
 
-    # 3. Exact normalized name with year, then without year
-    for r in conn.execute(
-        "SELECT * FROM acts WHERE name_year_norm = ? ORDER BY year DESC", (norm_yr,)
-    ).fetchall():
-        _push(r, 0.99, "exact_name_year")
+    # 3. Exact normalized name with year, then without year (O(1))
+    for entry in idx.by_name_year.get(norm_yr, ()):
+        _push(entry.act_id, 0.99, "exact_name_year")
+        if len(picked) >= top_k:
+            return _hydrate_acts(conn, picked[:top_k])
 
-    for r in conn.execute(
-        "SELECT * FROM acts WHERE name_norm = ? ORDER BY (status IN ('in_force','constitutional')) DESC, year DESC",
-        (norm,),
-    ).fetchall():
-        _push(r, 0.97, "exact_name")
+    for entry in idx.by_name.get(norm, ()):
+        _push(entry.act_id, 0.97, "exact_name")
+        if len(picked) >= top_k:
+            return _hydrate_acts(conn, picked[:top_k])
 
-    # 4. Substring & fuzzy scoring over all 917 Acts (takes < 5 ms)
-    if len(results) < top_k and norm:
-        scored: list[tuple[float, str, sqlite3.Row]] = []
-        tokens = set(norm.split())
-        all_rows = conn.execute("SELECT * FROM acts").fetchall()
-        for r in all_rows:
-            if r["act_id"] in seen:
+    # 4. Fast substring scan + trigram pre-filtered SequenceMatcher scoring
+    need = top_k - len(picked)
+    if need > 0 and norm:
+        entries = idx.entries
+        tokens = frozenset(norm.split())
+        n_tokens = len(tokens)
+        len_norm = len(norm)
+        eps = 1e-9
+
+        # Min-heap of (final_score, year_sort, -order_idx, match_type, act_id)
+        heap: list[tuple[float, int, int, str, str]] = []
+        order_idx = 0
+
+        # 4a. Check all substring hits first (ultra-fast C `in` check; scores >= 0.85)
+        sub_seen: set[int] = set()
+        for pos, e in enumerate(entries):
+            if e.act_id in seen:
                 continue
-            r_norm = r["name_norm"]
-            r_yr = r["name_year_norm"]
+            r_norm = e.name_norm
+            r_yr = e.name_year_norm
             if norm in r_norm or norm_yr in r_yr:
-                ratio = 0.85 + 0.1 * (len(norm) / max(len(r_norm), 1))
-                mtype = "substring"
-            else:
-                seq = max(
-                    difflib.SequenceMatcher(None, norm, r_norm).ratio(),
-                    difflib.SequenceMatcher(None, norm_yr, r_yr).ratio(),
-                )
-                r_tokens = set(r_norm.split())
-                overlap = (len(tokens & r_tokens) / max(len(tokens), 1)) if tokens else 0.0
-                ratio = max(seq, overlap * 0.78)
-                mtype = "fuzzy"
-            if ratio >= 0.45:
-                # Slight tie-break boost for currently active statutes
-                boost = 0.02 if r["status"] in ACTIVE_STATUSES else 0.0
-                scored.append((min(ratio + boost, 0.96), mtype, r))
-        scored.sort(key=lambda x: (-x[0], -(x[2]["year"] or 0)))
-        for score, mtype, r in scored[: max(top_k - len(results), 0)]:
-            _push(r, score, mtype)
+                sub_seen.add(pos)
+                ratio = 0.85 + 0.1 * (len_norm / max(len(r_norm), 1))
+                boost = 0.02 if e.is_active else 0.0
+                final_score = min(ratio + boost, 0.96)
+                item = (final_score, e.year_sort, -order_idx, "substring", e.act_id)
+                order_idx += 1
+                if len(heap) < need:
+                    heapq.heappush(heap, item)
+                elif item > heap[0]:
+                    heapq.heapreplace(heap, item)
 
-    return results[:top_k]
+        # 4b. Retrieve top fuzzy candidates via character trigrams (ignores boilerplate misses)
+        q_tris = _char_trigrams(norm) | _char_trigrams(norm_yr)
+        postings = idx.trigram_postings
+        counts: dict[int, int] = {}
+        for tg in q_tris:
+            plist = postings.get(tg)
+            if plist is None:
+                continue
+            for pos in plist:
+                counts[pos] = counts.get(pos, 0) + 1
+
+        q_tri_n = len(q_tris)
+        max_fuzzy = max(need * 4, 24)
+        cand_scores: list[tuple[float, int]] = []
+        for pos, shared in counts.items():
+            if pos in sub_seen:
+                continue
+            e = entries[pos]
+            if e.act_id in seen:
+                continue
+            # Dice similarity over character trigrams (handles typos + length differences cleanly)
+            dice = (2.0 * shared) / (q_tri_n + e.trigram_count) if (q_tri_n + e.trigram_count) else 0.0
+            if dice >= 0.15 or (n_tokens and (tokens & e.tokens)):
+                cand_scores.append((dice, pos))
+
+        # Keep only the strongest fuzzy candidates before calling expensive SequenceMatcher
+        if len(cand_scores) > max_fuzzy:
+            top_cands = heapq.nlargest(max_fuzzy, cand_scores)
+        else:
+            cand_scores.sort(reverse=True)
+            top_cands = cand_scores
+
+        # Reuse two SequenceMatcher instances so b2j is built once per query
+        sm_base = difflib.SequenceMatcher(None, "", norm)
+        sm_yr = difflib.SequenceMatcher(None, "", norm_yr)
+        same_query = norm == norm_yr
+
+        for _, pos in top_cands:
+            e = entries[pos]
+            r_norm = e.name_norm
+            r_yr = e.name_year_norm
+            boost = 0.02 if e.is_active else 0.0
+            cutoff_raw = 0.45 if len(heap) < need else max(0.45, heap[0][0] - boost)
+
+            best = (len(tokens & e.tokens) / n_tokens) * 0.78 if n_tokens else 0.0
+            target = max(cutoff_raw, best) - eps
+
+            sm_base.set_seq1(r_norm)
+            if sm_base.real_quick_ratio() >= target and sm_base.quick_ratio() >= target:
+                s_base = sm_base.ratio()
+                if s_base > best:
+                    best = s_base
+                    target = max(cutoff_raw, best) - eps
+
+            if not (same_query and r_norm == r_yr):
+                sm_yr.set_seq1(r_yr)
+                if sm_yr.real_quick_ratio() >= target and sm_yr.quick_ratio() >= target:
+                    s_yr = sm_yr.ratio()
+                    if s_yr > best:
+                        best = s_yr
+
+            if best >= 0.45:
+                final_score = min(best + boost, 0.96)
+                item = (final_score, e.year_sort, -order_idx, "fuzzy", e.act_id)
+                order_idx += 1
+                if len(heap) < need:
+                    heapq.heappush(heap, item)
+                elif item > heap[0]:
+                    heapq.heapreplace(heap, item)
+
+        heap.sort(key=lambda x: (-x[0], -x[1], -x[2]))
+        for final_score, _, _, mtype, aid in heap:
+            _push(aid, final_score, mtype)
+
+    return _hydrate_acts(conn, picked[:top_k])
 
 
 def get_act(identifier: str, *, prefer_active: bool = True) -> dict:
@@ -852,6 +1039,10 @@ def export(
     """
     out_path = Path(path).expanduser().resolve()
     out_fmt = _resolve_export_format(out_path, fmt)
+    if isinstance(data, (str, bytes, bytearray)):
+        raise TypeError(
+            f"export() expects a dict or an iterable of dicts, not {type(data).__name__}."
+        )
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     is_single_dict = isinstance(data, dict)

@@ -230,9 +230,11 @@ def _download_file_atomic(
         tmp_path = Path(tmp_name)
         bar = None
         try:
+            from . import __version__
+
             req = urllib.request.Request(
                 url,
-                headers={"User-Agent": "indian-legal-python/1.1.0"},
+                headers={"User-Agent": f"indian-legal-python/{__version__}"},
             )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if resp.status >= 400:

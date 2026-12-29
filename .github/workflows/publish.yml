@@ -6,6 +6,7 @@ on:
 
 jobs:
   build-and-publish:
+    if: ${{ !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     environment:
       name: pypi

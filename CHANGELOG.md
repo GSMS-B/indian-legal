@@ -29,6 +29,7 @@ Default dataset: **`v2.3.3`** (no dataset changes).
 - **`--limit 0` on `indian-legal acts`** (exports all matching rows automatically when `--out` is passed without `--limit`) and **`--top 0` on `indian-legal search`** (keeps respecting `--top` default `10` unless `--top 0` is given).
 
 ### Fixed
+- **23×–58× faster `resolve_act()`:** added a thread-safe cached `_ActIndex` with O(1) lookup dicts, a character-trigram pre-filter, two reused `difflib.SequenceMatcher` instances, `heapq` top-`k` pruning, and on-demand hydration of only the final `top_k` hits (`top_k=10` exact: `355.14` → `14.99 ms/call`; typos: `173.83` → `5.03 ms/call`; aliases: `60.39` → `1.04 ms/call`). Cache resets automatically via `register_reset_callback()` on `build_index(force=True)`, `set_data_dir()`, and `clear_cache()`.
 - **Upfront `source` validation in `download()`:** invalid mirrors (e.g., `download(source="kaggle")`) now raise `DownloadError` immediately even when files are already cached.
 - **Constitution chapter display:** `indian-legal chapter COI "PART III"` now prints `Art. 12` instead of `s. 12`.
 - **Consistent decimal MB units (`1 MB = 1,000,000 bytes`)** across `info()`, `download()`, `download_acts()`, `clear_cache()`, `export()`, `README.md`, and `docs/API_REFERENCE.md` (`123.54 MB` full / `57.14 MB` core).

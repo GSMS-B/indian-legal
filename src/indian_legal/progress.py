@@ -83,6 +83,7 @@ class ProgressBar:
         self._last_draw = 0.0
         self._started = False
         self._finished = False
+        self._max_len = 0
 
     def _out(self) -> TextIO:
         return sys.stderr if self._stream is None else self._stream
@@ -132,6 +133,7 @@ class ProgressBar:
         self._last_draw = self._start_time
         if self._tty():
             line = self._render_line(0.0, final=False)
+            self._max_len = max(self._max_len, len(line))
             self._write_raw("\r" + line)
         else:
             size_hint = f" ({format_size(self.total)})" if self.total is not None else ""
@@ -152,7 +154,9 @@ class ProgressBar:
         self._last_draw = now
         elapsed = now - self._start_time
         line = self._render_line(elapsed, final=False)
-        self._write_raw("\r" + line)
+        self._max_len = max(self._max_len, len(line))
+        pad = " " * max(0, self._max_len - len(line))
+        self._write_raw("\r" + line + pad)
 
     def finish(self, detail: str = "") -> None:
         """Complete the progress bar and print a final newline."""
@@ -164,8 +168,8 @@ class ProgressBar:
         if detail:
             line = f"{line} ({detail})"
         if self._tty() and self._started:
-            # Pad slightly so shorter final lines overwrite leftover characters.
-            self._write_raw("\r" + line + " " * 6 + "\n")
+            pad = " " * max(0, self._max_len - len(line))
+            self._write_raw("\r" + line + pad + "\n")
         else:
             emit_status(line, enabled=True, stream=self._out())
 

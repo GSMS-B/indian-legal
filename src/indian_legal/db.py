@@ -21,10 +21,17 @@ from .progress import ProgressBar, emit_status, format_size
 _SCHEMA_VERSION = "1"
 _CONN_CACHE: dict[str, sqlite3.Connection] = {}
 _ACTIVE_CONN: sqlite3.Connection | None = None
+_API_RESET_CALLBACKS: list = []
+
+
+def register_reset_callback(callback) -> None:
+    """Register a hook cleared whenever SQLite connections are reset."""
+    if callback not in _API_RESET_CALLBACKS:
+        _API_RESET_CALLBACKS.append(callback)
 
 
 def reset_connections() -> None:
-    """Close any open cached SQLite connections."""
+    """Close any open cached SQLite connections and clear dependent caches."""
     global _ACTIVE_CONN
     _ACTIVE_CONN = None
     for conn in list(_CONN_CACHE.values()):
@@ -33,6 +40,11 @@ def reset_connections() -> None:
         except sqlite3.Error:
             pass
     _CONN_CACHE.clear()
+    for cb in list(_API_RESET_CALLBACKS):
+        try:
+            cb()
+        except Exception:
+            pass
 
 
 _register_db_reset(reset_connections)
@@ -147,6 +159,7 @@ def build_index(force: bool = False, *, progress: bool = True) -> Path:
     os.close(tmp_fd)
     tmp_path = Path(tmp_name)
 
+    sec_bar = None
     conn = sqlite3.connect(str(tmp_path))
     try:
         conn.execute("PRAGMA journal_mode = OFF")
@@ -304,6 +317,8 @@ def build_index(force: bool = False, *, progress: bool = True) -> Path:
         # Atomic swap (no unlink gap)
         tmp_path.replace(idx_path)
     except Exception:
+        if sec_bar is not None:
+            sec_bar.abort()
         try:
             conn.close()
         except Exception:

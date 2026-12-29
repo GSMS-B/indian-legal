@@ -174,7 +174,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _print_json(sec)
             else:
                 print(f"{sec['citation']} — {sec['section_title']}")
-                print(f"Status: {sec['status']} | Chapter: {sec['chapter_number']} {sec['chapter_title']}".strip())
+                ch_txt = f"{sec['chapter_number']} {sec['chapter_title']}".strip()
+                meta_line = f"Status: {sec['status']} | Chapter: {ch_txt}" if ch_txt else f"Status: {sec['status']}"
+                print(meta_line)
                 print("-" * 72)
                 print(sec["text"])
             return 0

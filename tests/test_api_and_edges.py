@@ -232,6 +232,8 @@ class TestV110CoreFeatures(unittest.TestCase):
                 il.export(rows, base / "bad.xml", progress=False)
             with self.assertRaises(TypeError):
                 il.export(["not-a-dict"], base / "bad.csv", progress=False)
+            with self.assertRaises(TypeError):
+                il.export("hello", base / "bad.jsonl", progress=False)
 
 
 class TestNotDownloaded(unittest.TestCase):
@@ -354,9 +356,86 @@ class TestApiAndEdgeCases(unittest.TestCase):
     def test_resolve_act_fuzzy_and_alias(self) -> None:
         res_alias = il.resolve_act("DPDP", top_k=3)
         self.assertEqual(res_alias[0]["act_id"], "2023-22")
-        res_typo = il.resolve_act("Compnies Act", top_k=5)
-        self.assertTrue(any(r["act_id"] == "2013-18" for r in res_typo))
+        res_id = il.resolve_act("2023-45", top_k=1)
+        self.assertEqual(res_id[0]["act_id"], "2023-45")
+        self.assertEqual(res_id[0]["match_type"], "act_id")
+
+        typo_expectations = {
+            "Compnies Act": "2013-18",
+            "Consmer Protecton": "2019-35",
+            "Incom Tax": "2025-30",
+            "Bharatiya Nyay Sanhita": "2023-45",
+            "Bankruptsy Code": "2016-31",
+        }
+        for query, expected_id in typo_expectations.items():
+            hits = il.resolve_act(query, top_k=5)
+            self.assertTrue(len(hits) >= 1, msg=f"No hits for {query}")
+            self.assertEqual(hits[0]["act_id"], expected_id, msg=f"Wrong #1 for {query}: {hits[0]}")
+
+        # top_k=1 vs top_k=10 parity
+        top1 = il.resolve_act("Bharatiya Nyaya Sanhita, 2023", top_k=1)
+        top10 = il.resolve_act("Bharatiya Nyaya Sanhita, 2023", top_k=10)
+        self.assertEqual(len(top1), 1)
+        self.assertTrue(len(top1) < len(top10) <= 10)
+        self.assertEqual(top1[0]["act_id"], top10[0]["act_id"])
+        self.assertEqual(top1[0]["score"], top10[0]["score"])
+
+        # Immutability: mutating a returned dict must NOT affect subsequent calls
+        mutated = il.resolve_act("BNS", top_k=1)
+        mutated[0]["act_name"] = "CORRUPTED"
+        mutated[0]["supplementary_counts"]["hacked"] = 999
+        fresh = il.resolve_act("BNS", top_k=1)
+        self.assertNotEqual(fresh[0]["act_name"], "CORRUPTED")
+        self.assertNotIn("hacked", fresh[0]["supplementary_counts"])
+
         self.assertEqual(il.resolve_act(""), [])
+
+    def test_resolve_act_cache_invalidation(self) -> None:
+        # 1. After build_index(force=True)
+        self.assertEqual(il.resolve_act("BNS", top_k=1)[0]["act_id"], "2023-45")
+        il.build_index(force=True, progress=False)
+        self.assertEqual(il.resolve_act("BNS", top_k=1)[0]["act_id"], "2023-45")
+
+        # 2. After set_data_dir() switches to a synthetic 1-Act corpus and back
+        with tempfile.TemporaryDirectory() as synth_dir:
+            sd = Path(synth_dir)
+            (sd / "acts.jsonl").write_text(
+                json.dumps({
+                    "act_id": "2099-1",
+                    "act_name": "Synthetic Space Law Act, 2099",
+                    "year": 2099,
+                    "act_number": "1",
+                    "status": "in_force",
+                    "total_sections": 1,
+                    "supplementary_counts": {},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            (sd / "sections.jsonl").write_text(
+                json.dumps({
+                    "act_id": "2099-1",
+                    "act_name": "Synthetic Space Law Act, 2099",
+                    "year": 2099,
+                    "status": "in_force",
+                    "section_number": "1",
+                    "section_title": "Short title",
+                    "chapter_number": "",
+                    "chapter_title": "",
+                    "text": "1. Short title.",
+                }) + "\n",
+                encoding="utf-8",
+            )
+            (sd / "mappings.jsonl").write_text("", encoding="utf-8")
+            try:
+                il.set_data_dir(sd)
+                il.build_index(force=True, progress=False)
+                # Old corpus Act MUST NOT leak from cached index!
+                self.assertEqual(il.resolve_act("BNS", top_k=3), [])
+                self.assertEqual(il.resolve_act("Synthetic Space", top_k=1)[0]["act_id"], "2099-1")
+            finally:
+                il.set_data_dir(LOCAL_CORPUS_DIR)
+                il.build_index(force=False, progress=False)
+        self.assertEqual(il.resolve_act("BNS", top_k=1)[0]["act_id"], "2023-45")
 
     def test_section_lookup_formats_and_hyphenated(self) -> None:
         s1 = il.get_section("BNS", 103)
