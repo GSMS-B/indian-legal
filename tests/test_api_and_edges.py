@@ -57,7 +57,7 @@ class TestApiAndEdgeCases(unittest.TestCase):
         cls._tmp.cleanup()
 
     def test_version_and_info_and_verify(self) -> None:
-        self.assertEqual(il.__version__, "1.0.0")
+        self.assertEqual(il.__version__, "1.0.1")
         info = il.info()
         self.assertTrue(info["downloaded"])
         self.assertTrue(info["index_ready"])
@@ -65,6 +65,12 @@ class TestApiAndEdgeCases(unittest.TestCase):
         self.assertEqual(info["counts"]["sections"], 40679)
         rep = il.verify()
         self.assertTrue(rep["ok"], msg=f"verify errors: {rep['errors']}")
+
+    def test_rebuild_index_after_query_does_not_leave_closed_connection(self) -> None:
+        # Regression test for 1.0.0 bug: query -> build_index(force=True) -> query
+        self.assertEqual(il.get_act("BNS")["act_id"], "2023-45")
+        il.build_index(force=True)
+        self.assertEqual(il.get_section("BNS", 103)["section_number"], "103")
 
     def test_list_acts_filters_including_spent(self) -> None:
         self.assertEqual(len(il.list_acts()), 917)

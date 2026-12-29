@@ -14,6 +14,14 @@ This project follows [Semantic Versioning](https://semver.org/):
 
 ---
 
+## [1.0.1] - 2026-12-29
+
+Default dataset: **`v2.3.3`** (no dataset changes).
+
+### Fixed
+- Fixed `sqlite3.ProgrammingError: Cannot operate on a closed database.` when calling `build_index(force=True)` after an earlier query had already opened the SQLite connection (`_ACTIVE_CONN` is now properly reset via `reset_connections()`).
+- Added regression test covering query → `build_index(force=True)` → query.
+
 ## [1.0.0] - 2026-12-29
 
 Default dataset: **`v2.3.3`** (917 Acts, 40,679 sections, 2,629 old-to-new criminal law mappings, 47,988 chunks).

@@ -201,7 +201,7 @@ def _download_file_atomic(
         try:
             req = urllib.request.Request(
                 url,
-                headers={"User-Agent": "indian-legal-python/1.0.0"},
+                headers={"User-Agent": "indian-legal-python/1.0.1"},
             )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if resp.status >= 400:

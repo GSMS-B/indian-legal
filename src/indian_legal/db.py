@@ -132,13 +132,8 @@ def build_index(force: bool = False) -> Path:
     if idx_path.is_file() and not force:
         return idx_path
 
-    # Close existing handle if overwriting the same path
-    key = str(idx_path)
-    if key in _CONN_CACHE:
-        try:
-            _CONN_CACHE.pop(key).close()
-        except sqlite3.Error:
-            pass
+    # Close existing cached handles so _ACTIVE_CONN never points to a closed database.
+    reset_connections()
 
     idx_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_fd, tmp_name = tempfile.mkstemp(prefix=".corpus_", suffix=".db.tmp", dir=str(idx_path.parent))
