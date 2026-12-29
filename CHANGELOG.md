@@ -10,9 +10,31 @@ This project follows [Semantic Versioning](https://semver.org/):
 
 | Package Version | Default Dataset Version | Summary |
 |---|---|---|
+| `1.1.x` | `v2.3.3` | 917 Acts (1838–2026), 40,679 sections, 47,988 chunks, 2,629 mappings |
 | `1.0.x` | `v2.3.3` | 917 Acts (1838–2026), 40,679 sections, 47,988 chunks, 2,629 mappings |
 
 ---
+
+## [1.1.0] - 2026-12-29
+
+Default dataset: **`v2.3.3`** (no dataset changes).
+
+### Added
+- **Live built-in ASCII progress bars** (`src/indian_legal/progress.py`, zero external dependencies) on `download()`, `download_acts()`, `build_index()`, and `verify()` with `progress=True` default (and `--no-progress` CLI flag on `download`).
+  - Written strictly to `sys.stderr` so `sys.stdout` (e.g., `--json` pipes) is never corrupted.
+  - Throttled `\r` redraws (`0.1s`) only when `sys.stderr.isatty()` is `True`.
+  - Gracefully handles missing/zero `Content-Length` and compressed `Content-Encoding` responses without crashing or exceeding `100%`.
+- **`export(data, path, fmt=None, progress=True)` helper** (`.json`, `.jsonl`, `.csv`) with zero external dependencies, atomic writes, automatic parent directory creation, streaming `.jsonl`, Windows-safe UTF-8 CSV (`newline=""`), and JSON-encoding of nested `dict`/`list` fields.
+- **CLI `--out PATH` flag** on `acts`, `get`, `chapter`, `search`, `map`, and `compare`.
+- **`--limit 0` on `indian-legal acts`** (exports all matching rows automatically when `--out` is passed without `--limit`) and **`--top 0` on `indian-legal search`** (keeps respecting `--top` default `10` unless `--top 0` is given).
+
+### Fixed
+- **Upfront `source` validation in `download()`:** invalid mirrors (e.g., `download(source="kaggle")`) now raise `DownloadError` immediately even when files are already cached.
+- **Constitution chapter display:** `indian-legal chapter COI "PART III"` now prints `Art. 12` instead of `s. 12`.
+- **Consistent decimal MB units (`1 MB = 1,000,000 bytes`)** across `info()`, `download()`, `download_acts()`, `clear_cache()`, `export()`, `README.md`, and `docs/API_REFERENCE.md` (`123.54 MB` full / `57.14 MB` core).
+
+### Changed
+- Clarified `2019-hybrid` (`1961-43`, Income-tax Act, 1961) wording and labeled Zenodo Concept DOI `10.5281/zenodo.25677267` explicitly as the 150-Act Indian Legal Knowledge Base archive in `README.md` and `docs/API_REFERENCE.md`.
 
 ## [1.0.1] - 2026-12-29
 

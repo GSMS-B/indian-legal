@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import csv
 import difflib
 import json
+import os
 import random
 import sqlite3
-from typing import Iterator, Sequence
+import tempfile
+from pathlib import Path
+from typing import Any, Iterable, Iterator, Sequence
 
 from .aliases import ACT_ALIASES
 from .cache import get_data_dir
 from .db import get_connection
+from .progress import emit_status, format_size
 from .exceptions import (
     ActNotFoundError,
     AmbiguousActError,
@@ -788,3 +793,120 @@ def train_val_split(
     val_ids = sorted(act_ids[n_test : n_test + n_val])
     train_ids = sorted(act_ids[n_test + n_val :])
     return {"train": train_ids, "val": val_ids, "test": test_ids}
+
+
+_VALID_EXPORT_FORMATS = frozenset({"json", "jsonl", "csv"})
+
+
+def _resolve_export_format(out_path: Path, fmt: str | None) -> str:
+    if fmt is not None:
+        normalized = str(fmt).strip().lower().lstrip(".")
+    else:
+        normalized = out_path.suffix.strip().lower().lstrip(".")
+    if normalized not in _VALID_EXPORT_FORMATS:
+        raise ValueError(
+            f"Unsupported export format {fmt or out_path.suffix!r}. "
+            "Use '.json', '.jsonl', or '.csv' (or pass fmt='json'|'jsonl'|'csv')."
+        )
+    return normalized
+
+
+def _csv_cell(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
+def export(
+    data: Any,
+    path: str | Path,
+    *,
+    fmt: str | None = None,
+    progress: bool = True,
+) -> Path:
+    """Save query results, sections, or streamed chunks to ``.json``, ``.jsonl``, or ``.csv``.
+
+    Zero external dependencies. Writes atomically via a temporary file in the
+    target folder, creates missing parent directories automatically, uses
+    ``encoding="utf-8"`` and ``newline=""`` on CSV (preventing blank lines on
+    Windows), and JSON-encodes nested ``dict``/``list`` fields in CSV cells.
+
+    Parameters
+    ----------
+    data:
+        A single ``dict``, a ``list[dict]``, or any iterable/generator yielding
+        ``dict`` rows (such as ``iter_sections()`` or ``iter_chunks()``).
+    path:
+        Destination file path. Extension selects format unless ``fmt`` is given.
+    fmt:
+        Optional explicit format: ``"json"``, ``"jsonl"``, or ``"csv"``.
+    progress:
+        If ``True`` (default), print a short summary line to ``sys.stderr``.
+
+    Returns
+    -------
+    pathlib.Path
+        Resolved path to the saved file.
+    """
+    out_path = Path(path).expanduser().resolve()
+    out_fmt = _resolve_export_format(out_path, fmt)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    is_single_dict = isinstance(data, dict)
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{out_path.name}.", suffix=".part", dir=str(out_path.parent)
+    )
+    os.close(tmp_fd)
+    tmp_path = Path(tmp_name)
+
+    row_count = 0
+    try:
+        if out_fmt == "json":
+            payload = data if (is_single_dict or isinstance(data, list)) else list(data)
+            row_count = 1 if is_single_dict else len(payload)
+            with tmp_path.open("w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+
+        elif out_fmt == "jsonl":
+            rows_iter: Iterable[Any] = [data] if is_single_dict else data
+            with tmp_path.open("w", encoding="utf-8") as f:
+                for row in rows_iter:
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    row_count += 1
+
+        else:  # csv
+            rows_list: list[Any] = [data] if is_single_dict else list(data)
+            row_count = len(rows_list)
+            fieldnames: list[str] = []
+            seen_fields: set[str] = set()
+            for r in rows_list:
+                if not isinstance(r, dict):
+                    raise TypeError(
+                        f"CSV export expects dict rows, got {type(r).__name__}."
+                    )
+                for k in r.keys():
+                    if k not in seen_fields:
+                        seen_fields.add(k)
+                        fieldnames.append(k)
+            with tmp_path.open("w", encoding="utf-8", newline="") as f:
+                if fieldnames:
+                    writer = csv.DictWriter(
+                        f, fieldnames=fieldnames, extrasaction="ignore"
+                    )
+                    writer.writeheader()
+                    for r in rows_list:
+                        writer.writerow({k: _csv_cell(r.get(k)) for k in fieldnames})
+
+        tmp_path.replace(out_path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+    size_txt = format_size(out_path.stat().st_size)
+    label = "record" if row_count == 1 else "rows"
+    emit_status(f"Saved {row_count:,} {label} ({size_txt}) to {out_path}", enabled=progress)
+    return out_path

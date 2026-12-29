@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 from pathlib import Path
 
 from .cache import _register_db_reset, get_data_dir, get_index_path
@@ -15,6 +16,7 @@ from .normalize import (
     normalize_chapter_number,
     normalize_section_number,
 )
+from .progress import ProgressBar, emit_status, format_size
 
 _SCHEMA_VERSION = "1"
 _CONN_CACHE: dict[str, sqlite3.Connection] = {}
@@ -111,7 +113,7 @@ def _create_schema(conn: sqlite3.Connection) -> None:
     )
 
 
-def build_index(force: bool = False) -> Path:
+def build_index(force: bool = False, *, progress: bool = True) -> Path:
     """Build (or rebuild) the local SQLite FTS5 database for fast offline queries.
 
     The database is built automatically the first time you run a lookup or search.
@@ -121,6 +123,8 @@ def build_index(force: bool = False) -> Path:
     ----------
     force:
         If ``True``, rebuild the SQLite index from scratch even if it exists.
+    progress:
+        If ``True`` (default), print build progress to ``sys.stderr`` (never ``stdout``).
 
     Returns
     -------
@@ -134,6 +138,9 @@ def build_index(force: bool = False) -> Path:
 
     # Close existing cached handles so _ACTIVE_CONN never points to a closed database.
     reset_connections()
+
+    t0 = time.monotonic()
+    emit_status(f"Building SQLite FTS5 search index -> {idx_path}", enabled=progress)
 
     idx_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_fd, tmp_name = tempfile.mkstemp(prefix=".corpus_", suffix=".db.tmp", dir=str(idx_path.parent))
@@ -183,11 +190,22 @@ def build_index(force: bool = False) -> Path:
             """,
             acts_rows,
         )
+        emit_status(f"  [1/4] acts.jsonl ({len(acts_rows):,} Acts)", enabled=progress)
 
         # Load sections.jsonl
+        sec_path = data_dir / "sections.jsonl"
+        sec_bar = ProgressBar(
+            "  [2/4] sections.jsonl",
+            total=sec_path.stat().st_size if sec_path.is_file() else None,
+            enabled=progress,
+        )
+        sec_bar.start()
         sec_batch = []
-        with (data_dir / "sections.jsonl").open("r", encoding="utf-8") as f:
-            for line in f:
+        sec_count = 0
+        with sec_path.open("rb") as f:
+            for raw_line in f:
+                sec_bar.update(len(raw_line))
+                line = raw_line.decode("utf-8")
                 if not line.strip():
                     continue
                 s = json.loads(line)
@@ -211,6 +229,7 @@ def build_index(force: bool = False) -> Path:
                         s.get("text") or "",
                     )
                 )
+                sec_count += 1
                 if len(sec_batch) >= 2000:
                     conn.executemany(
                         """
@@ -236,8 +255,10 @@ def build_index(force: bool = False) -> Path:
                 """,
                 sec_batch,
             )
+        sec_bar.finish(f"{sec_count:,} sections")
 
         # Build FTS5 inverted index from sections content table
+        emit_status("  [3/4] Indexing full-text search (SQLite FTS5)...", enabled=progress)
         conn.execute("INSERT INTO sections_fts(sections_fts) VALUES('rebuild')")
 
         # Load mappings.jsonl
@@ -269,6 +290,7 @@ def build_index(force: bool = False) -> Path:
             """,
             map_rows,
         )
+        emit_status(f"  [4/4] mappings.jsonl ({len(map_rows):,} mappings)", enabled=progress)
 
         conn.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
@@ -290,6 +312,11 @@ def build_index(force: bool = False) -> Path:
             tmp_path.unlink(missing_ok=True)
         raise
 
+    idx_size = format_size(idx_path.stat().st_size) if idx_path.is_file() else ""
+    emit_status(
+        f"Search index ready in {time.monotonic() - t0:.1f}s ({idx_size}) -> {idx_path}",
+        enabled=progress,
+    )
     return idx_path
 
 

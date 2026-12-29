@@ -1,10 +1,12 @@
-# ⚖️ `indian-legal` (`v1.0.1`)
+# ⚖️ `indian-legal` (`v1.1.0`)
 
 A fast, zero-dependency, offline Python library and CLI for **917 Indian Central Acts (1838–2026)**, **40,679 sections**, **47,988 RAG-ready chunks**, and **2,629 old-to-new criminal law mappings** (`IPC ↔ BNS`, `CrPC ↔ BNSS`, `IEA ↔ BSA`).
 
-- **Tiny install:** Pure Python (`sqlite3` + `fts5` built in — zero heavy dependencies).
+- **Tiny install:** Pure Python (`sqlite3` + `fts5` built in — zero runtime dependencies).
+- **Live progress bars:** Built-in ASCII progress bars on `download()`, `download_acts()`, `build_index()`, and `verify()` (written to `stderr` so JSON pipes stay clean).
 - **No API keys required:** Downloads directly from public **Hugging Face** (with **GitHub** fallback).
 - **Works offline:** Builds one local SQLite search index (`corpus.db`) once inside `~/.cache/indian-legal/`.
+- **Built-in export:** Save results to `.json`, `.jsonl`, or `.csv` via `il.export()` or CLI `--out`.
 - **Single-Act downloads supported:** Fetch just `BNS` or `["BNS", "BNSS", "BSA"]` with `download_acts()`.
 - **Kaggle-ready:** Point `set_data_dir()` at `/kaggle/input/indian-legal-central-acts-corpus/data` with zero re-downloading.
 
@@ -16,15 +18,24 @@ A fast, zero-dependency, offline Python library and CLI for **917 Indian Central
 pip install indian-legal
 ```
 
-Then download the dataset once (no token or account needed):
+Then download the dataset once (no token or account needed; decimal MB units throughout):
 
 ```python
 import indian_legal as il
 
-il.download()          # ~118 MB on disk (one-time)
-# or skip the chunked file for a smaller ~55 MB download:
+il.download()          # 123.54 MB on disk (one-time, live progress bar on stderr)
+# or skip the 66.40 MB chunked file for a smaller 57.14 MB download:
 # il.download(include_chunks=False)
+# pass progress=False to run silently
 ```
+
+| File | Size (decimal MB) | Included when `include_chunks=False`? |
+|---|---|---|
+| `acts.jsonl` | `0.81 MB` | Yes |
+| `sections.jsonl` | `54.20 MB` | Yes |
+| `mappings.jsonl` | `2.13 MB` | Yes |
+| `sections_chunked.jsonl` | `66.40 MB` | No |
+| **Total** | **`123.54 MB`** | **`57.14 MB`** |
 
 Or use it in **Kaggle Notebooks** without downloading:
 
@@ -73,11 +84,15 @@ print(comparison[0]["mapping_statement"])
 spent_acts = il.list_acts(status="spent")            # 5 expired Delhi Laws Acts
 new_acts = il.list_acts(year_from=2020, year_to=2026)
 
-# 6. Stream active RAG chunks (allowlist: in_force / constitutional, skips omitted/repealed)
+# 6. Export any result or generator to .json, .jsonl, or .csv (Windows-safe UTF-8 CSV)
+il.export(new_acts, "exports/recent_acts.csv")
+il.export(il.iter_sections(act="DPDP"), "exports/dpdp_sections.jsonl")
+
+# 7. Stream active RAG chunks (allowlist: in_force / constitutional, skips omitted/repealed)
 for chunk in il.iter_chunks(active_only=True, act="DPDP"):
     print(chunk["chunk_id"], len(chunk["text"]))
 
-# 7. Leakage-free ML split (always splits by act_id, never randomly by section)
+# 8. Leakage-free ML split (always splits by act_id, never randomly by section)
 splits = il.train_val_split(val_ratio=0.15, test_ratio=0.15, seed=42)
 print(len(splits["train"]), len(splits["val"]), len(splits["test"]))
 ```
@@ -87,16 +102,22 @@ print(len(splits["train"]), len(splits["val"]), len(splits["test"]))
 ## Command-Line Tool (`indian-legal`)
 
 ```bash
-indian-legal download
+indian-legal download                              # shows live progress bar on stderr
+indian-legal download --no-progress                # silent download
 indian-legal info
 indian-legal acts --status spent
+indian-legal acts --status in_force --out active.csv   # exports all matching rows
+indian-legal acts --limit 0 --json                     # --limit 0 = all rows
 indian-legal get BNS 103
 indian-legal get BNS 103 --json
-indian-legal chapter BNS VI
+indian-legal chapter COI "PART III"                    # prints Art. 12, Art. 13, ...
 indian-legal search "apprehending arrest" --act BNSS --top 5
-indian-legal map ipc_to_bns 302
-indian-legal compare ipc_to_bns 302
+indian-legal search "murder" --top 0 --out murder_all.jsonl  # --top 0 = all matches
+indian-legal map ipc_to_bns 302 --out map_302.json
+indian-legal compare ipc_to_bns 302 --out compare_302.csv
 ```
+
+> **Note:** On `acts`, passing `--out` without `--limit` exports **all** matching Acts automatically. On `search`, `--out` respects `--top` (default `10`) unless you pass `--top 0` for all matches. All progress and export summaries print to `stderr`, so `--json` pipelines stay pure JSON.
 
 ---
 
@@ -115,7 +136,7 @@ See [`docs/API_REFERENCE.md`](https://github.com/GSMS-B/indian-legal/blob/main/d
 
 - **Corpus version pinned:** `v2.3.3` (`917` Central Acts from `1838–2026`, `40,679` sections, `47,988` chunks, `2,629` criminal law mappings).
 - **Act statuses:** `in_force` (`770`), `replaced` (`69`), `repealed` (`44`), `partly_repealed` (`25`), `spent` (`5`), `struck_down` (`3`), `constitutional` (`1`).
-- **Snapshot dates:** 142 India Code Acts reflect updates up to **2026**; 773 Zenodo-derived Acts reflect the law up to around **2020**; Income-tax Act, 1961 is **2019**; IEA 1872 is `pre-repeal`. Check `text_as_of` in `iter_chunks()`.
+- **Snapshot dates:** 142 India Code Acts reflect updates up to **2026**; 773 Zenodo-derived Acts reflect the law up to around **2020**; Income-tax Act, 1961 (`1961-43`) is tagged **`2019-hybrid`** (base statute text consolidated around 2019 with selected later section notes/amendments merged); IEA 1872 is `pre-repeal`. Check `text_as_of` in `iter_chunks()`.
 - **Not legal advice.** Always verify active provisions against the official Gazette of India (`indiacode.nic.in`).
 
 ---
@@ -163,7 +184,7 @@ See [`docs/API_REFERENCE.md`](https://github.com/GSMS-B/indian-legal/blob/main/d
 > **Related Paper (Upstream Dataset):** Parashar, S. et al. (2023). *CASRank: A ranking algorithm for legal statute retrieval*. DOI: [`10.1007/s11042-023-15464-0`](https://doi.org/10.1007/s11042-023-15464-0).
 
 ### Related Links
-- **Dataset (GitHub):** https://github.com/GSMS-B/indian-legal-central-acts-corpus
-- **Dataset (Hugging Face):** https://huggingface.co/datasets/GSMS-B/indian-legal-central-acts-corpus
-- **Dataset (Kaggle):** https://www.kaggle.com/datasets/gsmsb06/indian-legal-central-acts-corpus
-- **Zenodo Concept DOI:** https://doi.org/10.5281/zenodo.25677267
+- **917-Act Corpus (GitHub):** https://github.com/GSMS-B/indian-legal-central-acts-corpus
+- **917-Act Corpus (Hugging Face):** https://huggingface.co/datasets/GSMS-B/indian-legal-central-acts-corpus
+- **917-Act Corpus (Kaggle):** https://www.kaggle.com/datasets/gsmsb06/indian-legal-central-acts-corpus
+- **150-Act Indian Legal Knowledge Base Archive (Zenodo Concept DOI — always latest):** https://doi.org/10.5281/zenodo.25677267

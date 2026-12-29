@@ -4,6 +4,7 @@ from .api import (
     ACTIVE_STATUSES,
     VALID_DIRECTIONS,
     compare_sections,
+    export,
     get_act,
     get_chapter,
     get_section,
@@ -38,7 +39,7 @@ from .exceptions import (
     SectionNotFoundError,
 )
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 
 __all__ = [
     "__version__",
@@ -71,6 +72,8 @@ __all__ = [
     # ML / RAG
     "iter_chunks",
     "train_val_split",
+    # Export
+    "export",
     # Exceptions
     "IndianLegalError",
     "CorpusNotFoundError",

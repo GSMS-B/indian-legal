@@ -1,18 +1,237 @@
-"""Unit & edge-case tests for indian-legal v1.0.1 (unittest & pytest compatible)."""
+"""Unit & edge-case tests for indian-legal v1.1.0 (unittest & pytest compatible)."""
 
 from __future__ import annotations
 
+import contextlib
+import csv
+import io
+import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import indian_legal as il
 from indian_legal.aliases import ACT_ALIASES
-from indian_legal.cache import _reset_custom_data_dir
+from indian_legal.cache import (
+    CORE_FILES,
+    OPTIONAL_FILES,
+    _parse_content_length,
+    _reset_custom_data_dir,
+    get_default_data_dir,
+)
 from indian_legal.normalize import escape_fts_query, parse_act_references
+from indian_legal.progress import ProgressBar, bytes_to_mb, format_size
 
 LOCAL_CORPUS_DIR = Path(__file__).resolve().parents[2] / "unified_corpus"
+
+
+class _FakeTTYStream(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+class _FakeNonTTYStream(io.StringIO):
+    def isatty(self) -> bool:
+        return False
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: bytes, headers: dict[str, str], status: int = 200) -> None:
+        self._buf = io.BytesIO(payload)
+        self.headers = headers
+        self.status = status
+
+    def read(self, n: int = -1) -> bytes:
+        return self._buf.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        return False
+
+
+class TestV110CoreFeatures(unittest.TestCase):
+    """Pure unit tests that run everywhere (even on CI without unified_corpus/)."""
+
+    def test_decimal_size_helpers(self) -> None:
+        self.assertEqual(bytes_to_mb(123_541_960), 123.54)
+        self.assertEqual(bytes_to_mb(57_138_980), 57.14)
+        self.assertEqual(format_size(123_541_960), "123.54 MB")
+        self.assertEqual(format_size(807_710), "0.81 MB")
+        self.assertEqual(format_size(2_500), "2.5 KB")
+        self.assertEqual(format_size(42), "42 B")
+
+    def test_parse_content_length_handles_missing_and_compressed(self) -> None:
+        self.assertEqual(_parse_content_length({"Content-Length": "12345"}), 12345)
+        self.assertIsNone(_parse_content_length({"Content-Length": "12345", "Content-Encoding": "gzip"}))
+        self.assertIsNone(_parse_content_length({"Content-Length": "0"}))
+        self.assertIsNone(_parse_content_length({"Content-Length": "not-a-number"}))
+        self.assertIsNone(_parse_content_length({}))
+        self.assertIsNone(_parse_content_length(None))
+
+    def test_progress_bar_tty_nontty_unknown_and_silent(self) -> None:
+        # TTY mode: draws \r ASCII bar with %
+        tty = _FakeTTYStream()
+        bar = ProgressBar("[1/4] acts.jsonl", total=100, enabled=True, interval=0.0, stream=tty)
+        bar.start()
+        bar.update(50)
+        bar.update(50)
+        bar.finish("ok")
+        out = tty.getvalue()
+        self.assertIn("\r", out)
+        self.assertIn("[", out)
+        self.assertIn("100%", out)
+        self.assertTrue(out.endswith("\n"))
+
+        # Non-TTY mode: NO \r redraws
+        nontty = _FakeNonTTYStream()
+        bar2 = ProgressBar("[1/4] acts.jsonl", total=100, enabled=True, interval=0.0, stream=nontty)
+        bar2.start()
+        bar2.update(50)
+        bar2.finish("ok")
+        out2 = nontty.getvalue()
+        self.assertNotIn("\r", out2)
+        self.assertIn("100%", out2)
+
+        # Unknown/compressed total: NO % and never crashes or prints >100%
+        unk = _FakeTTYStream()
+        bar3 = ProgressBar("[2/4] sections.jsonl", total=None, enabled=True, interval=0.0, stream=unk)
+        bar3.start()
+        bar3.update(5000)
+        bar3.finish()
+        out3 = unk.getvalue()
+        self.assertNotIn("%", out3)
+        self.assertIn("5.0 KB", out3)
+
+        # Abort ends TTY line cleanly
+        abt = _FakeTTYStream()
+        bar4 = ProgressBar("fail.jsonl", total=100, enabled=True, interval=0.0, stream=abt)
+        bar4.start()
+        bar4.abort()
+        self.assertTrue(abt.getvalue().endswith("\n"))
+
+        # Silent when enabled=False
+        sil = _FakeTTYStream()
+        bar5 = ProgressBar("silent", total=100, enabled=False, interval=0.0, stream=sil)
+        bar5.start()
+        bar5.update(100)
+        bar5.finish()
+        self.assertEqual(sil.getvalue(), "")
+
+    def test_download_validates_source_even_when_cached(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_cache = os.environ.get("INDIAN_LEGAL_CACHE_DIR")
+            try:
+                _reset_custom_data_dir()
+                os.environ["INDIAN_LEGAL_CACHE_DIR"] = tmp
+                dd = get_default_data_dir()
+                dd.mkdir(parents=True, exist_ok=True)
+                for fn in list(CORE_FILES) + list(OPTIONAL_FILES):
+                    (dd / fn).write_bytes(b"x" * 2048)
+                with self.assertRaises(il.DownloadError):
+                    il.download(source="kaggle")
+            finally:
+                if old_cache is not None:
+                    os.environ["INDIAN_LEGAL_CACHE_DIR"] = old_cache
+                else:
+                    os.environ.pop("INDIAN_LEGAL_CACHE_DIR", None)
+
+    def test_download_compressed_response_omits_pct_and_stdout_clean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_cache = os.environ.get("INDIAN_LEGAL_CACHE_DIR")
+            try:
+                _reset_custom_data_dir()
+                os.environ["INDIAN_LEGAL_CACHE_DIR"] = tmp
+                payload = b'{"ok": true}\n' * 200  # 2,600 bytes > declared compressed 500
+                fake_resp = lambda req, timeout=120: _FakeHTTPResponse(
+                    payload,
+                    headers={"Content-Length": "500", "Content-Encoding": "gzip"},
+                )
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    mock.patch("urllib.request.urlopen", side_effect=fake_resp),
+                    contextlib.redirect_stdout(out),
+                    contextlib.redirect_stderr(err),
+                ):
+                    il.download(include_chunks=False, progress=True)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("Done in", err.getvalue())
+                self.assertNotIn("%", err.getvalue())
+            finally:
+                if old_cache is not None:
+                    os.environ["INDIAN_LEGAL_CACHE_DIR"] = old_cache
+                else:
+                    os.environ.pop("INDIAN_LEGAL_CACHE_DIR", None)
+
+    def test_export_json_jsonl_csv_edges(self) -> None:
+        rows = [
+            {
+                "act_id": "2023-45",
+                "title": "Bharatiya Nyaya Sanhita — ₹100",
+                "tags": ["criminal", "active"],
+                "meta": {"sections": 358},
+                "note": None,
+            },
+            {
+                "act_id": "1860-45",
+                "title": "Indian Penal Code",
+                "extra_col": "union-test",
+                "meta": {"sections": 511},
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # 1. JSON (list + single dict + auto-created subdir)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                p_json = il.export(rows, base / "nested" / "dir" / "out.json")
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("Saved 2 rows", err.getvalue())
+            self.assertEqual(json.loads(p_json.read_text(encoding="utf-8")), rows)
+
+            p_single = il.export(rows[0], base / "single.json", progress=False)
+            self.assertEqual(json.loads(p_single.read_text(encoding="utf-8")), rows[0])
+
+            # 2. JSONL from generator
+            p_jsonl = il.export((r for r in rows), base / "out.jsonl", progress=False)
+            loaded_jl = [
+                json.loads(line)
+                for line in p_jsonl.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(loaded_jl, rows)
+
+            # 3. CSV: nested JSON-encoded, union fieldnames, None -> "", NO blank lines on Windows
+            p_csv = il.export((r for r in rows), base / "out.csv", progress=False)
+            raw_bytes = p_csv.read_bytes()
+            self.assertNotIn(b"\r\r\n", raw_bytes)
+            with p_csv.open("r", encoding="utf-8", newline="") as f:
+                parsed = list(csv.DictReader(f))
+            self.assertEqual(len(parsed), 2)
+            self.assertEqual(json.loads(parsed[0]["tags"]), ["criminal", "active"])
+            self.assertEqual(json.loads(parsed[0]["meta"]), {"sections": 358})
+            self.assertEqual(parsed[0]["note"], "")
+            self.assertEqual(parsed[1]["extra_col"], "union-test")
+
+            # 4. Empty exports
+            self.assertEqual(json.loads(il.export([], base / "empty.json", progress=False).read_text(encoding="utf-8")), [])
+            self.assertEqual(il.export([], base / "empty.jsonl", progress=False).read_text(encoding="utf-8"), "")
+            self.assertEqual(il.export([], base / "empty.csv", progress=False).read_text(encoding="utf-8"), "")
+
+            # 5. Errors & silent mode
+            err_sil = io.StringIO()
+            with contextlib.redirect_stderr(err_sil):
+                il.export(rows, base / "silent.json", progress=False)
+            self.assertEqual(err_sil.getvalue(), "")
+
+            with self.assertRaises(ValueError):
+                il.export(rows, base / "bad.xml", progress=False)
+            with self.assertRaises(TypeError):
+                il.export(["not-a-dict"], base / "bad.csv", progress=False)
 
 
 class TestNotDownloaded(unittest.TestCase):
@@ -57,14 +276,34 @@ class TestApiAndEdgeCases(unittest.TestCase):
         cls._tmp.cleanup()
 
     def test_version_and_info_and_verify(self) -> None:
-        self.assertEqual(il.__version__, "1.0.1")
+        self.assertEqual(il.__version__, "1.1.0")
         info = il.info()
         self.assertTrue(info["downloaded"])
         self.assertTrue(info["index_ready"])
+        self.assertEqual(info["total_size_mb"], 123.54)
         self.assertEqual(info["counts"]["acts"], 917)
         self.assertEqual(info["counts"]["sections"], 40679)
-        rep = il.verify()
+        rep = il.verify(progress=False)
         self.assertTrue(rep["ok"], msg=f"verify errors: {rep['errors']}")
+
+    def test_progress_output_strictly_on_stderr(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            il.verify(progress=True)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("Verify PASSED", err.getvalue())
+
+        out2, err2 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+            il.build_index(force=True, progress=True)
+        self.assertEqual(out2.getvalue(), "")
+        self.assertIn("Search index ready", err2.getvalue())
+
+        out3, err3 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out3), contextlib.redirect_stderr(err3):
+            il.build_index(force=True, progress=False)
+        self.assertEqual(out3.getvalue(), "")
+        self.assertEqual(err3.getvalue(), "")
 
     def test_rebuild_index_after_query_does_not_leave_closed_connection(self) -> None:
         # Regression test for 1.0.0 bug: query -> build_index(force=True) -> query

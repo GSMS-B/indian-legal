@@ -10,6 +10,7 @@ from typing import Sequence
 from . import __version__
 from .api import (
     compare_sections,
+    export,
     get_chapter,
     get_section,
     list_acts,
@@ -18,6 +19,7 @@ from .api import (
 )
 from .cache import download, info
 from .exceptions import IndianLegalError
+from .progress import emit_status
 
 
 def _ensure_utf8_stdout() -> None:
@@ -48,6 +50,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_dl.add_argument("--no-chunks", action="store_true", help="Skip sections_chunked.jsonl.")
     p_dl.add_argument("--force", action="store_true", help="Re-download existing files.")
     p_dl.add_argument("--source", choices=["auto", "huggingface", "github"], default="auto")
+    p_dl.add_argument("--no-progress", action="store_true", help="Disable progress bar output on stderr.")
 
     # 2. info
     p_info = sub.add_parser("info", help="Show corpus status, counts, and cache path.")
@@ -58,19 +61,27 @@ def _build_parser() -> argparse.ArgumentParser:
     p_acts.add_argument("--status", default=None, help="Filter by status (e.g. in_force, spent, replaced).")
     p_acts.add_argument("--year-from", type=int, default=None)
     p_acts.add_argument("--year-to", type=int, default=None)
-    p_acts.add_argument("--limit", type=int, default=50)
+    p_acts.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Maximum rows to show (0 = all; defaults to 50, or all when --out is used).",
+    )
+    p_acts.add_argument("--out", default=None, help="Export matching rows to .json, .jsonl, or .csv.")
     p_acts.add_argument("--json", action="store_true")
 
     # 4. get
     p_get = sub.add_parser("get", help="Fetch a single section (e.g. indian-legal get BNS 103).")
     p_get.add_argument("act", help="Act ID, acronym (BNS, IPC, DPDP), or name.")
     p_get.add_argument("section", help="Section or Article number.")
+    p_get.add_argument("--out", default=None, help="Export section to .json, .jsonl, or .csv.")
     p_get.add_argument("--json", action="store_true")
 
     # 5. chapter
     p_ch = sub.add_parser("chapter", help="Fetch all sections in a chapter.")
     p_ch.add_argument("act", help="Act ID, acronym, or name.")
     p_ch.add_argument("chapter_number", help="Chapter number (e.g. V, VI, 2, PART III).")
+    p_ch.add_argument("--out", default=None, help="Export chapter sections to .json, .jsonl, or .csv.")
     p_ch.add_argument("--json", action="store_true")
 
     # 6. search
@@ -78,19 +89,22 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sr.add_argument("query", help="Search keywords.")
     p_sr.add_argument("--act", default=None, help="Restrict search to one Act.")
     p_sr.add_argument("--active-only", action="store_true", help="Search only active laws.")
-    p_sr.add_argument("--top", type=int, default=10, help="Number of results.")
+    p_sr.add_argument("--top", type=int, default=10, help="Number of results (0 = all matches).")
+    p_sr.add_argument("--out", default=None, help="Export results to .json, .jsonl, or .csv.")
     p_sr.add_argument("--json", action="store_true")
 
     # 7. map
     p_map = sub.add_parser("map", help="Map old/new criminal code sections (e.g. map ipc_to_bns 302).")
     p_map.add_argument("direction", help="bns_to_ipc | ipc_to_bns | bnss_to_crpc | crpc_to_bnss | bsa_to_iea | iea_to_bsa")
     p_map.add_argument("section", help="Section number.")
+    p_map.add_argument("--out", default=None, help="Export mappings to .json, .jsonl, or .csv.")
     p_map.add_argument("--json", action="store_true")
 
     # 8. compare
     p_cmp = sub.add_parser("compare", help="Compare old and new criminal code sections side by side.")
     p_cmp.add_argument("direction", help="bns_to_ipc | ipc_to_bns | bnss_to_crpc | crpc_to_bnss | bsa_to_iea | iea_to_bsa")
     p_cmp.add_argument("section", help="Section number.")
+    p_cmp.add_argument("--out", default=None, help="Export comparison to .json, .jsonl, or .csv.")
     p_cmp.add_argument("--json", action="store_true")
 
     return parser
@@ -107,6 +121,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 include_chunks=not args.no_chunks,
                 force=args.force,
                 source=args.source,
+                progress=not args.no_progress,
             )
             print(f"Downloaded corpus to: {path}")
             return 0
@@ -131,7 +146,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 year_from=args.year_from,
                 year_to=args.year_to,
             )
-            shown = rows[: max(args.limit, 0)] if args.limit is not None else rows
+            if args.limit is None:
+                shown = rows if args.out else rows[:50]
+            elif args.limit <= 0:
+                shown = rows
+            else:
+                shown = rows[: args.limit]
+            if args.out:
+                export(shown, args.out)
+                if not args.json:
+                    return 0
             if args.json:
                 _print_json(shown)
             else:
@@ -142,6 +166,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "get":
             sec = get_section(args.act, args.section, strict=True)
+            if args.out:
+                export(sec, args.out)
+                if not args.json:
+                    return 0
             if args.json:
                 _print_json(sec)
             else:
@@ -153,24 +181,42 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "chapter":
             secs = get_chapter(args.act, args.chapter_number, strict=True)
+            if args.out:
+                export(secs, args.out)
+                if not args.json:
+                    return 0
             if args.json:
                 _print_json(secs)
             else:
                 first = secs[0]
+                sec_label = (
+                    "Art."
+                    if "CONSTITUTION OF INDIA" in (first["act_name"] or "").upper()
+                    else "s."
+                )
                 print(f"{first['act_name']} ({first['act_id']}) — Chapter {first['chapter_number']} {first['chapter_title']}")
                 print(f"Sections: {len(secs)}")
                 print("-" * 72)
                 for s in secs:
-                    print(f"  s. {s['section_number']}: {s['section_title']}")
+                    print(f"  {sec_label} {s['section_number']}: {s['section_title']}")
             return 0
 
         if args.command == "search":
+            top_k = 100_000 if (args.top is not None and args.top == 0) else args.top
             hits = search(
                 args.query,
                 act=args.act,
                 active_only=args.active_only,
-                top_k=args.top,
+                top_k=top_k,
             )
+            if args.out:
+                export(hits, args.out)
+                if args.top and args.top > 0 and len(hits) == args.top:
+                    emit_status(
+                        f"Note: exported top {args.top} match(es). Use --top 0 to export all matches."
+                    )
+                if not args.json:
+                    return 0
             if args.json:
                 _print_json(hits)
             else:
@@ -185,6 +231,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "map":
             rows = map_section(args.direction, args.section, strict=False)
+            if args.out:
+                export(rows, args.out)
+                if not args.json:
+                    return 0
             if args.json:
                 _print_json(rows)
             else:
@@ -197,6 +247,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "compare":
             rows = compare_sections(args.direction, args.section, strict=False)
+            if args.out:
+                export(rows, args.out)
+                if not args.json:
+                    return 0
             if args.json:
                 _print_json(rows)
             else:
@@ -214,7 +268,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         print(f"TARGET ({tgt['citation']}):\n{tgt['text']}\n")
             return 0
 
-    except IndianLegalError as exc:
+    except (IndianLegalError, ValueError, TypeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
