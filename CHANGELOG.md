@@ -20,7 +20,10 @@ Default dataset: **`v2.3.3`** (no dataset changes).
 
 ### Fixed
 - Fixed `sqlite3.ProgrammingError: Cannot operate on a closed database.` when calling `build_index(force=True)` after an earlier query had already opened the SQLite connection (`_ACTIVE_CONN` is now properly reset via `reset_connections()`).
-- Added regression test covering query → `build_index(force=True)` → query.
+- Fixed `download_acts()` so it works standalone when only `acts.jsonl` (0.8 MB) is downloaded, without requiring `sections.jsonl` and `mappings.jsonl`.
+- Added final post-download integrity check in `download()` verifying every expected file exists and is non-empty before returning success.
+- Used direct atomic `tmp_path.replace(idx_path)` in `build_index()` (no `unlink()` gap).
+- Added regression tests covering query → `build_index(force=True)` → query and standalone `_resolve_act_file_from_jsonl()`.
 
 ## [1.0.0] - 2026-12-29
 

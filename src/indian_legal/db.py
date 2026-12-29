@@ -279,9 +279,7 @@ def build_index(force: bool = False) -> Path:
         )
         conn.commit()
         conn.close()
-        # Atomic swap
-        if idx_path.exists():
-            idx_path.unlink()
+        # Atomic swap (no unlink gap)
         tmp_path.replace(idx_path)
     except Exception:
         try:

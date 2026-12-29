@@ -72,6 +72,17 @@ class TestApiAndEdgeCases(unittest.TestCase):
         il.build_index(force=True)
         self.assertEqual(il.get_section("BNS", 103)["section_number"], "103")
 
+    def test_standalone_act_resolver_from_jsonl(self) -> None:
+        from indian_legal.cache import _resolve_act_file_from_jsonl
+        acts_fp = LOCAL_CORPUS_DIR / "acts.jsonl"
+        self.assertEqual(_resolve_act_file_from_jsonl(acts_fp, "BNS")[0], "2023-45")
+        self.assertEqual(_resolve_act_file_from_jsonl(acts_fp, "Consumer Protection Act, 1986")[0], "1986-68")
+        self.assertEqual(_resolve_act_file_from_jsonl(acts_fp, "Boilers Act")[0], "2025-12")
+        with self.assertRaises(il.AmbiguousActError):
+            _resolve_act_file_from_jsonl(acts_fp, "Police Act")
+        with self.assertRaises(il.ActNotFoundError):
+            _resolve_act_file_from_jsonl(acts_fp, "Consumer Protection Act, 1999")
+
     def test_list_acts_filters_including_spent(self) -> None:
         self.assertEqual(len(il.list_acts()), 917)
         self.assertEqual(len(il.list_acts(status="spent")), 5)

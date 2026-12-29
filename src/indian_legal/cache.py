@@ -297,10 +297,82 @@ def download(
             "source": used_url,
         }
 
+    # Final integrity guard: confirm every expected file exists and is non-empty before returning.
+    missing_or_empty = [
+        fn for fn in files
+        if not (dest_dir / fn).is_file() or (dest_dir / fn).stat().st_size < 1024
+    ]
+    if missing_or_empty:
+        raise DownloadError(
+            f"Download incomplete — missing or empty files in {str(dest_dir)!r}: "
+            f"{', '.join(missing_or_empty)}. Please retry `indian_legal.download()`."
+        )
+
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     if _ACTIVE_DB_RESET_CALLBACK is not None:
         _ACTIVE_DB_RESET_CALLBACK()
     return dest_dir
+
+
+def _resolve_act_file_from_jsonl(acts_jsonl_path: Path, identifier: str) -> tuple[str, str]:
+    """Resolve an Act identifier directly from ``acts.jsonl`` without requiring SQLite."""
+    from .aliases import ACT_ALIASES
+    from .exceptions import ActNotFoundError, AmbiguousActError
+    from .normalize import (
+        is_act_id,
+        normalize_act_name,
+        normalize_act_name_with_year,
+    )
+
+    ACTIVE = frozenset({"in_force", "constitutional"})
+    raw = str(identifier or "").strip()
+    if not raw:
+        raise ActNotFoundError(raw)
+
+    rows: list[dict] = []
+    with acts_jsonl_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                rows.append(json.loads(line))
+
+    if is_act_id(raw):
+        for r in rows:
+            if r["act_id"].upper() == raw.upper():
+                return r["act_id"], r["output_file"]
+        raise ActNotFoundError(raw)
+
+    low = raw.lower()
+    norm_yr = normalize_act_name_with_year(raw)
+    norm = normalize_act_name(raw)
+    has_year = any(tok.isdigit() and len(tok) == 4 for tok in norm_yr.split())
+    alias_id = ACT_ALIASES.get(low) or ACT_ALIASES.get(norm_yr) or (None if has_year else ACT_ALIASES.get(norm))
+    if alias_id:
+        for r in rows:
+            if r["act_id"] == alias_id:
+                return r["act_id"], r["output_file"]
+
+    if has_year:
+        yr_matches = [r for r in rows if normalize_act_name_with_year(r["act_name"]) == norm_yr]
+        if len(yr_matches) == 1:
+            return yr_matches[0]["act_id"], yr_matches[0]["output_file"]
+        yr_val = [int(tok) for tok in norm_yr.split() if tok.isdigit() and len(tok) == 4][-1]
+        base_yr = [r for r in rows if normalize_act_name(r["act_name"]) == norm and r.get("year") == yr_val]
+        if len(base_yr) == 1:
+            return base_yr[0]["act_id"], base_yr[0]["output_file"]
+        if len(base_yr) > 1:
+            raise AmbiguousActError(raw, base_yr)
+        raise ActNotFoundError(raw)
+
+    base_matches = [r for r in rows if normalize_act_name(r["act_name"]) == norm]
+    if len(base_matches) == 1:
+        return base_matches[0]["act_id"], base_matches[0]["output_file"]
+    if len(base_matches) > 1:
+        active = [r for r in base_matches if r.get("status") in ACTIVE]
+        if len(active) == 1:
+            return active[0]["act_id"], active[0]["output_file"]
+        raise AmbiguousActError(raw, base_matches)
+
+    raise ActNotFoundError(raw)
 
 
 def download_acts(
@@ -332,8 +404,6 @@ def download_acts(
     list[pathlib.Path]
         Local paths to the downloaded Act JSON files.
     """
-    from .api import get_act
-
     if isinstance(acts, str):
         items = [acts]
     else:
@@ -348,13 +418,13 @@ def download_acts(
     )
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Resolve filenames via local acts.jsonl if available, otherwise fetch just acts.jsonl.
+    # Use local acts.jsonl if available, otherwise download just the 0.8 MB acts.jsonl file.
     try:
-        get_data_dir(require_exists=True)
+        acts_fp = get_data_dir(require_exists=True) / "acts.jsonl"
     except CorpusNotFoundError:
         dd = get_default_data_dir()
         acts_fp = dd / "acts.jsonl"
-        if not acts_fp.is_file():
+        if not acts_fp.is_file() or acts_fp.stat().st_size < 1024:
             _download_file_atomic(
                 _candidate_urls("acts.jsonl", source="auto"),
                 acts_fp,
@@ -364,8 +434,7 @@ def download_acts(
 
     paths: list[Path] = []
     for identifier in items:
-        meta = get_act(identifier)
-        rel_file = meta["output_file"]  # e.g. "acts/2023-45_bharatiya_nyaya_sanhita_2023.json"
+        _, rel_file = _resolve_act_file_from_jsonl(acts_fp, identifier)
         fname = Path(rel_file).name
         target = out_dir / fname
         if target.is_file() and target.stat().st_size > 0 and not force:
