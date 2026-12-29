@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to the `indian-legal` Python package are documented here.
+This project follows [Semantic Versioning](https://semver.org/):
+- **PATCH (`1.0.x`)**: bug fixes, doc updates, or minor polish.
+- **MINOR (`1.x.0`)**: new backwards-compatible features (e.g., footnotes, schedules, pandas export).
+- **MAJOR (`x.0.0`)**: breaking API changes.
+
+## Package ↔ Dataset Compatibility
+
+| Package Version | Default Dataset Version | Summary |
+|---|---|---|
+| `1.0.x` | `v2.3.3` | 917 Acts (1838–2026), 40,679 sections, 47,988 chunks, 2,629 mappings |
+
+---
+
+## [1.0.0] - 2026-12-29
+
+Default dataset: **`v2.3.3`** (917 Acts, 40,679 sections, 2,629 old-to-new criminal law mappings, 47,988 chunks).
+
+### Added
+- Zero-dependency pure-Python library built on standard `sqlite3` + FTS5/BM25 (`0.42 ms` avg `get_section`, `17.8 ms` avg full-text search).
+- **20 core functions:**
+  - Setup & cache: `download`, `download_acts`, `set_data_dir`, `info`, `verify`, `clear_cache`, `build_index`
+  - Discovery: `list_acts`, `get_act`, `resolve_act`, `list_chapters`
+  - Reading: `get_section`, `get_sections`, `get_chapter`, `iter_sections`
+  - Search: `search` (safe FTS5 query escaping by default; `raw_fts=True` opt-in)
+  - Criminal law concordance: `map_section`, `compare_sections` (all 6 directions)
+  - AI / ML utilities: `iter_chunks` (allowlist filtering for `active_only`), `train_val_split` (deterministic Act-level split)
+- **8 UTF-8 safe CLI commands:** `download`, `info`, `acts`, `get`, `chapter`, `search`, `map`, `compare` (with `--json` support).
+- **111 curated Indian law Act aliases** (including `BNS`, `BNSS`, `BSA`, `IPC`, `CrPC`, `IEA`, `COI`, `DPDP`, `IBC`, `RTI`, `JJ Act` → `2016-2`).
+- Typed exception hierarchy (`IndianLegalError` and subclasses) with actionable error messages and suggestions.
+- Support for `spent` status (5 expired Delhi Laws Special Provisions Acts), hyphenated section numbers (`45-IA` / `45IA`), mixed/blank chapters (`PART III`, `II.`, `VII A`), and read-only Kaggle dataset directories (`set_data_dir()`).
+- Zero-API-key downloads from public Hugging Face with automatic GitHub fallback, atomic `.part` writes, LFS-pointer guards, and SHA-256 `manifest.json`.
+- GitHub Actions workflow for PyPI Trusted Publishing (`.github/workflows/publish.yml`).
+- Complete documentation (`README.md`, `docs/API_REFERENCE.md`) and unit, CLI, and exhaustive corpus test suites.

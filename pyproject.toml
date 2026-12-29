@@ -1,0 +1,73 @@
+[build-system]
+requires = ["setuptools>=77.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "indian-legal"
+version = "1.0.0"
+description = "Fast offline Python library & CLI for 917 Indian Central Acts (1838-2026), 40,679 sections, 47,988 RAG chunks, and 2,629 old-to-new criminal law mappings."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Ganasyam Mani Sankar Bugatha" },
+]
+keywords = [
+    "indian-law",
+    "legal",
+    "legal-nlp",
+    "rag",
+    "india-code",
+    "bns",
+    "bnss",
+    "bsa",
+    "ipc",
+    "crpc",
+    "constitution-of-india",
+    "sqlite-fts5",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Legal Industry",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Text Processing :: Indexing",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "build>=1.0",
+    "twine>=5.0",
+]
+
+[project.scripts]
+indian-legal = "indian_legal.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/GSMS-B/indian-legal"
+Repository = "https://github.com/GSMS-B/indian-legal"
+Documentation = "https://github.com/GSMS-B/indian-legal/blob/main/docs/API_REFERENCE.md"
+Changelog = "https://github.com/GSMS-B/indian-legal/blob/main/CHANGELOG.md"
+Issues = "https://github.com/GSMS-B/indian-legal/issues"
+Dataset-GitHub = "https://github.com/GSMS-B/indian-legal-central-acts-corpus"
+Dataset-HuggingFace = "https://huggingface.co/datasets/GSMS-B/indian-legal-central-acts-corpus"
+Dataset-Kaggle = "https://www.kaggle.com/datasets/gsmsb06/indian-legal-central-acts-corpus"
+Zenodo = "https://doi.org/10.5281/zenodo.25677267"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"

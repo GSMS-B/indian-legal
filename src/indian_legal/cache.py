@@ -1,0 +1,517 @@
+"""Local cache, offline configuration, and zero-dependency dataset downloader.
+
+How downloads work (no API keys required):
+- Full corpus (`download()`): downloads the public JSONL files directly from
+  Hugging Face (`resolve/main/data/...`) with automatic fallback to GitHub
+  (`media.githubusercontent.com` / `raw.githubusercontent.com`). Every file is
+  written atomically via a temporary ``.part`` file so interrupted downloads
+  never leave corrupted files in your cache.
+- Single Act or group of Acts (`download_acts()`): fetches individual non-LFS
+  Act JSON files directly from GitHub ``raw.githubusercontent.com`` (typically
+  < 0.5 s per Act, no authentication required).
+- Offline / Kaggle (`set_data_dir()`): points the library at any existing
+  folder containing ``acts.jsonl``, ``sections.jsonl``, and ``mappings.jsonl``.
+  The SQLite search index (``corpus.db``) is always stored in a writable cache
+  directory so read-only folders like ``/kaggle/input/...`` work seamlessly.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Iterable, Sequence
+
+from .exceptions import CorpusNotFoundError, DownloadError
+
+CORPUS_VERSION = "v2.3.3"
+CORE_FILES = ("acts.jsonl", "sections.jsonl", "mappings.jsonl")
+OPTIONAL_FILES = ("sections_chunked.jsonl",)
+
+HF_BASE_URL = (
+    "https://huggingface.co/datasets/GSMS-B/indian-legal-central-acts-corpus"
+    "/resolve/main/data"
+)
+GH_RAW_BASE_URL = (
+    "https://raw.githubusercontent.com/GSMS-B/indian-legal-central-acts-corpus"
+    "/main/data"
+)
+GH_MEDIA_BASE_URL = (
+    "https://media.githubusercontent.com/media/GSMS-B/"
+    "indian-legal-central-acts-corpus/main/data"
+)
+# Large files stored in Git LFS on GitHub need media.githubusercontent.com.
+_LFS_FILES = frozenset({"sections.jsonl", "sections_chunked.jsonl"})
+
+_CUSTOM_DATA_DIR: Path | None = None
+_ACTIVE_DB_RESET_CALLBACK = None
+
+
+def _register_db_reset(callback) -> None:
+    """Internal hook so changing data dirs resets any cached SQLite handle."""
+    global _ACTIVE_DB_RESET_CALLBACK
+    _ACTIVE_DB_RESET_CALLBACK = callback
+
+
+def _default_cache_root() -> Path:
+    env_override = os.environ.get("INDIAN_LEGAL_CACHE_DIR")
+    if env_override:
+        return Path(env_override).expanduser().resolve()
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    if xdg:
+        return Path(xdg).expanduser().resolve() / "indian-legal"
+    return Path.home() / ".cache" / "indian-legal"
+
+
+def get_cache_root() -> Path:
+    """Return the writable root cache directory used by ``indian-legal``."""
+    return _default_cache_root()
+
+
+def get_default_data_dir() -> Path:
+    """Return the default folder where downloaded corpus JSONL files live."""
+    return get_cache_root() / "data" / CORPUS_VERSION
+
+
+def get_data_dir(require_exists: bool = True) -> Path:
+    """Return the active corpus data directory (custom or default cache)."""
+    env_data = os.environ.get("INDIAN_LEGAL_DATA_DIR")
+    if _CUSTOM_DATA_DIR is not None:
+        data_dir = _CUSTOM_DATA_DIR
+    elif env_data:
+        data_dir = Path(env_data).expanduser().resolve()
+    else:
+        data_dir = get_default_data_dir()
+
+    if require_exists:
+        missing = [fn for fn in CORE_FILES if not (data_dir / fn).is_file()]
+        if missing:
+            raise CorpusNotFoundError(
+                f"Corpus directory {str(data_dir)!r} is missing required files: "
+                f"{', '.join(missing)}. Run `indian_legal.download()` once, or "
+                "call `indian_legal.set_data_dir('/path/to/data')` with a folder "
+                "containing acts.jsonl, sections.jsonl, and mappings.jsonl."
+            )
+    return data_dir
+
+
+def get_index_path(data_dir: Path | None = None) -> Path:
+    """Return a writable SQLite index path for the active ``data_dir``."""
+    dd = data_dir if data_dir is not None else get_data_dir(require_exists=True)
+    # Fingerprint path + file sizes + mtimes so updates rebuild cleanly.
+    parts = [str(dd.resolve()), CORPUS_VERSION]
+    for fn in CORE_FILES:
+        fp = dd / fn
+        if fp.is_file():
+            st = fp.stat()
+            parts.append(f"{fn}:{st.st_size}:{int(st.st_mtime)}")
+    digest = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
+    idx_dir = get_cache_root() / "index"
+    idx_dir.mkdir(parents=True, exist_ok=True)
+    return idx_dir / f"corpus_{digest}.db"
+
+
+def set_data_dir(path: str | Path) -> Path:
+    """Point ``indian-legal`` to an existing local or Kaggle dataset folder.
+
+    Parameters
+    ----------
+    path:
+        Directory containing ``acts.jsonl``, ``sections.jsonl``, and
+        ``mappings.jsonl`` (and optionally ``sections_chunked.jsonl``).
+
+    Returns
+    -------
+    pathlib.Path
+        The resolved directory path now active.
+    """
+    global _CUSTOM_DATA_DIR
+    resolved = Path(path).expanduser().resolve()
+    if not resolved.is_dir():
+        raise CorpusNotFoundError(
+            f"Directory does not exist: {str(resolved)!r}. "
+            "Pass a folder that contains acts.jsonl, sections.jsonl, and mappings.jsonl."
+        )
+    missing = [fn for fn in CORE_FILES if not (resolved / fn).is_file()]
+    if missing:
+        raise CorpusNotFoundError(
+            f"Directory {str(resolved)!r} is missing required files: {', '.join(missing)}. "
+            "For Kaggle datasets, use '/kaggle/input/indian-legal-central-acts-corpus/data'."
+        )
+    _CUSTOM_DATA_DIR = resolved
+    if _ACTIVE_DB_RESET_CALLBACK is not None:
+        _ACTIVE_DB_RESET_CALLBACK()
+    return resolved
+
+
+def _reset_custom_data_dir() -> None:
+    """Reset any in-process custom directory override (mainly used by tests)."""
+    global _CUSTOM_DATA_DIR
+    _CUSTOM_DATA_DIR = None
+    if _ACTIVE_DB_RESET_CALLBACK is not None:
+        _ACTIVE_DB_RESET_CALLBACK()
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _candidate_urls(filename: str, source: str) -> list[str]:
+    hf_url = f"{HF_BASE_URL}/{filename}"
+    gh_url = (
+        f"{GH_MEDIA_BASE_URL}/{filename}"
+        if filename in _LFS_FILES
+        else f"{GH_RAW_BASE_URL}/{filename}"
+    )
+    src = source.lower().strip()
+    if src == "huggingface":
+        return [hf_url, gh_url]
+    if src == "github":
+        return [gh_url, hf_url]
+    if src == "auto":
+        return [hf_url, gh_url]
+    raise DownloadError(
+        f"Unknown download source {source!r}. Use 'auto', 'huggingface', or 'github'."
+    )
+
+
+def _download_file_atomic(
+    urls: Sequence[str],
+    dest: Path,
+    timeout: int = 60,
+    min_bytes: int = 1,
+) -> tuple[str, int]:
+    """Download from the first working URL atomically using a temporary file."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    errors: list[str] = []
+
+    for url in urls:
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".part", dir=str(dest.parent))
+        os.close(tmp_fd)
+        tmp_path = Path(tmp_name)
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "indian-legal-python/1.0.0"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status >= 400:
+                    raise DownloadError(f"HTTP {resp.status} from {url}")
+                with tmp_path.open("wb") as out:
+                    shutil.copyfileobj(resp, out, length=1024 * 1024)
+            size = tmp_path.stat().st_size
+            if size < min_bytes:
+                raise DownloadError(f"Downloaded file too small ({size} bytes) from {url}")
+            # Guard against accidental Git LFS pointer text files.
+            if size < 512:
+                head = tmp_path.read_text(encoding="utf-8", errors="ignore")
+                if head.startswith("version https://git-lfs.github.com/spec/"):
+                    raise DownloadError(
+                        f"Received a Git LFS pointer instead of data from {url}"
+                    )
+            tmp_path.replace(dest)
+            return url, size
+        except (urllib.error.URLError, TimeoutError, OSError, DownloadError) as exc:
+            errors.append(f"{url} -> {exc}")
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+
+    raise DownloadError(
+        f"Failed to download {dest.name} from all mirrors:\n  - " + "\n  - ".join(errors)
+    )
+
+
+def download(
+    version: str | None = None,
+    include_chunks: bool = True,
+    force: bool = False,
+    source: str = "auto",
+    timeout: int = 120,
+) -> Path:
+    """Download the Indian Legal Central Acts corpus for offline use.
+
+    No API keys or tokens are required. Files are downloaded from public
+    Hugging Face (with GitHub fallback) into ``~/.cache/indian-legal/data/``.
+
+    Parameters
+    ----------
+    version:
+        Optional corpus version label (defaults to ``v2.3.3``).
+    include_chunks:
+        If ``True`` (default), also download ``sections_chunked.jsonl`` (66 MB)
+        for RAG and ML pipelines.
+    force:
+        If ``True``, re-download files even if they already exist locally.
+    source:
+        Preferred mirror: ``"auto"`` (default), ``"huggingface"``, or ``"github"``.
+    timeout:
+        Per-file network timeout in seconds.
+
+    Returns
+    -------
+    pathlib.Path
+        Directory where the downloaded corpus files are stored.
+    """
+    ver = version or CORPUS_VERSION
+    if ver != CORPUS_VERSION:
+        raise DownloadError(
+            f"This release of indian-legal pins corpus version {CORPUS_VERSION!r}. "
+            f"Requested version {ver!r} is not configured."
+        )
+    dest_dir = get_default_data_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    files = list(CORE_FILES) + (list(OPTIONAL_FILES) if include_chunks else [])
+    manifest: dict[str, dict] = {}
+    manifest_path = dest_dir / "manifest.json"
+    if manifest_path.is_file() and not force:
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            manifest = {}
+
+    for fn in files:
+        target = dest_dir / fn
+        if target.is_file() and target.stat().st_size > 0 and not force:
+            if fn not in manifest:
+                manifest[fn] = {
+                    "size": target.stat().st_size,
+                    "sha256": _sha256_file(target),
+                    "source": "cached",
+                }
+            continue
+        urls = _candidate_urls(fn, source=source)
+        used_url, size = _download_file_atomic(urls, target, timeout=timeout, min_bytes=1024)
+        manifest[fn] = {
+            "size": size,
+            "sha256": _sha256_file(target),
+            "source": used_url,
+        }
+
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    if _ACTIVE_DB_RESET_CALLBACK is not None:
+        _ACTIVE_DB_RESET_CALLBACK()
+    return dest_dir
+
+
+def download_acts(
+    acts: str | Iterable[str],
+    dest_dir: str | Path | None = None,
+    force: bool = False,
+    timeout: int = 60,
+) -> list[Path]:
+    """Download one or more individual full Act JSON files (with footnotes & schedules).
+
+    Uses ``acts.jsonl`` from your active corpus cache (or downloads just the tiny
+    0.8 MB ``acts.jsonl`` file if needed), then fetches only the requested Act JSON
+    files directly from GitHub ``raw.githubusercontent.com`` (non-LFS, zero auth).
+
+    Parameters
+    ----------
+    acts:
+        A single Act identifier (e.g. ``"BNS"`` or ``"2023-45"``) or an iterable
+        of identifiers (e.g. ``["BNS", "BNSS", "BSA"]``).
+    dest_dir:
+        Optional output folder. Defaults to ``~/.cache/indian-legal/acts/``.
+    force:
+        Re-download even if the file already exists locally.
+    timeout:
+        Per-file network timeout in seconds.
+
+    Returns
+    -------
+    list[pathlib.Path]
+        Local paths to the downloaded Act JSON files.
+    """
+    from .api import get_act
+
+    if isinstance(acts, str):
+        items = [acts]
+    else:
+        items = list(acts)
+    if not items:
+        return []
+
+    out_dir = (
+        Path(dest_dir).expanduser().resolve()
+        if dest_dir is not None
+        else get_cache_root() / "acts"
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Resolve filenames via local acts.jsonl if available, otherwise fetch just acts.jsonl.
+    try:
+        get_data_dir(require_exists=True)
+    except CorpusNotFoundError:
+        dd = get_default_data_dir()
+        acts_fp = dd / "acts.jsonl"
+        if not acts_fp.is_file():
+            _download_file_atomic(
+                _candidate_urls("acts.jsonl", source="auto"),
+                acts_fp,
+                timeout=timeout,
+                min_bytes=1024,
+            )
+
+    paths: list[Path] = []
+    for identifier in items:
+        meta = get_act(identifier)
+        rel_file = meta["output_file"]  # e.g. "acts/2023-45_bharatiya_nyaya_sanhita_2023.json"
+        fname = Path(rel_file).name
+        target = out_dir / fname
+        if target.is_file() and target.stat().st_size > 0 and not force:
+            paths.append(target)
+            continue
+        urls = [
+            f"{GH_RAW_BASE_URL}/acts/{fname}",
+            f"{HF_BASE_URL}/acts/{fname}",
+        ]
+        _download_file_atomic(urls, target, timeout=timeout, min_bytes=64)
+        paths.append(target)
+    return paths
+
+
+def verify() -> dict:
+    """Validate local corpus files, JSONL syntax, counts, and SHA-256 checksums.
+
+    Returns
+    -------
+    dict
+        Report containing ``ok`` (bool), ``data_dir``, ``files``, ``counts``,
+        and ``errors``.
+    """
+    dd = get_data_dir(require_exists=True)
+    manifest_path = dd / "manifest.json"
+    manifest: dict = {}
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            manifest = {}
+
+    file_report: dict[str, dict] = {}
+    counts: dict[str, int] = {}
+    errors: list[str] = []
+
+    for fn in list(CORE_FILES) + list(OPTIONAL_FILES):
+        fp = dd / fn
+        if not fp.is_file():
+            if fn in CORE_FILES:
+                errors.append(f"Missing required file: {fn}")
+            file_report[fn] = {"present": False}
+            continue
+        size = fp.stat().st_size
+        checksum_ok: bool | None = None
+        if fn in manifest and "sha256" in manifest[fn]:
+            actual = _sha256_file(fp)
+            checksum_ok = actual == manifest[fn]["sha256"]
+            if not checksum_ok:
+                errors.append(f"SHA-256 mismatch for {fn}")
+        row_count = 0
+        bad_lines = 0
+        with fp.open("r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                try:
+                    json.loads(line)
+                    row_count += 1
+                except json.JSONDecodeError:
+                    bad_lines += 1
+        if bad_lines:
+            errors.append(f"{fn} has {bad_lines} invalid JSON lines")
+        counts[fn.replace(".jsonl", "")] = row_count
+        file_report[fn] = {
+            "present": True,
+            "size_bytes": size,
+            "rows": row_count,
+            "bad_lines": bad_lines,
+            "checksum_ok": checksum_ok,
+        }
+
+    return {
+        "ok": len(errors) == 0,
+        "data_dir": str(dd),
+        "version": CORPUS_VERSION,
+        "counts": counts,
+        "files": file_report,
+        "errors": errors,
+    }
+
+
+def info() -> dict:
+    """Return a concise summary of the local corpus, cache folder, and index."""
+    try:
+        dd = get_data_dir(require_exists=True)
+        ready = True
+    except CorpusNotFoundError:
+        dd = get_data_dir(require_exists=False)
+        ready = False
+
+    if not ready:
+        return {
+            "downloaded": False,
+            "corpus_version": CORPUS_VERSION,
+            "data_dir": str(dd),
+            "cache_root": str(get_cache_root()),
+            "index_ready": False,
+            "total_size_mb": 0.0,
+            "counts": {},
+        }
+
+    total_bytes = 0
+    counts: dict[str, int] = {}
+    for fn in list(CORE_FILES) + list(OPTIONAL_FILES):
+        fp = dd / fn
+        if fp.is_file():
+            total_bytes += fp.stat().st_size
+            with fp.open("r", encoding="utf-8") as f:
+                counts[fn.replace(".jsonl", "")] = sum(1 for line in f if line.strip())
+
+    idx_path = get_index_path(dd)
+    return {
+        "downloaded": True,
+        "corpus_version": CORPUS_VERSION,
+        "data_dir": str(dd),
+        "cache_root": str(get_cache_root()),
+        "index_path": str(idx_path),
+        "index_ready": idx_path.is_file(),
+        "total_size_mb": round(total_bytes / (1024 * 1024), 2),
+        "counts": counts,
+        "has_chunks": (dd / "sections_chunked.jsonl").is_file(),
+    }
+
+
+def clear_cache(confirm: bool = True) -> dict:
+    """Remove cached downloads and built SQLite indexes.
+
+    Parameters
+    ----------
+    confirm:
+        Must be ``True`` (default) to actually delete files. Pass ``confirm=False``
+        to preview what would be removed.
+    """
+    cache_root = get_cache_root()
+    if not cache_root.exists():
+        return {"removed": False, "path": str(cache_root), "freed_mb": 0.0}
+    total_bytes = sum(
+        p.stat().st_size for p in cache_root.rglob("*") if p.is_file()
+    )
+    if confirm:
+        if _ACTIVE_DB_RESET_CALLBACK is not None:
+            _ACTIVE_DB_RESET_CALLBACK()
+        shutil.rmtree(cache_root, ignore_errors=False)
+    return {
+        "removed": bool(confirm),
+        "path": str(cache_root),
+        "freed_mb": round(total_bytes / (1024 * 1024), 2),
+    }
