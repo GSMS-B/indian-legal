@@ -1,4 +1,4 @@
-# `indian-legal` v1.0.0 — Complete API Reference
+# `indian-legal` v1.0.1 — Complete API Reference
 
 Every public function, parameter, return structure, exception, and edge case is documented below in plain English.
 
@@ -13,7 +13,7 @@ Downloads the pinned dataset (`v2.3.3`) into `~/.cache/indian-legal/data/v2.3.3/
 
 - **Parameters:**
   - `version` (`str | None`): Defaults to `"v2.3.3"`.
-  - `include_chunks` (`bool`): `True` downloads `sections_chunked.jsonl` (66 MB) as well. Pass `False` if you only need `acts.jsonl`, `sections.jsonl`, and `mappings.jsonl` (~57 MB).
+  - `include_chunks` (`bool`): `True` downloads `sections_chunked.jsonl` (~63 MB) as well. Pass `False` if you only need `acts.jsonl`, `sections.jsonl`, and `mappings.jsonl` (~55 MB).
   - `force` (`bool`): Set `True` to re-download existing files.
   - `source` (`str`): `"auto"` (default), `"huggingface"`, or `"github"`.
   - `timeout` (`int`): Per-file network timeout in seconds (default `120`).
@@ -21,7 +21,7 @@ Downloads the pinned dataset (`v2.3.3`) into `~/.cache/indian-legal/data/v2.3.3/
 - **Raises:** `DownloadError` if all mirrors fail or an unsupported version is requested.
 
 ### `download_acts(acts, dest_dir=None, force=False, timeout=60)`
-Downloads **one Act or a group of Acts** as full JSON files (which include `supplementary_material` footnotes & schedules). Uses non-LFS individual files on GitHub `raw.githubusercontent.com` — fast and auth-free.
+Downloads **one Act or a group of Acts** as full JSON files (which include `supplementary_material` footnotes & schedules). Works **standalone** even before running `download()` — if the full corpus isn't cached yet, it fetches only the tiny 0.8 MB `acts.jsonl` index and then downloads the exact requested Act JSON files from GitHub `raw.githubusercontent.com` (non-LFS, zero auth).
 
 - **Parameters:**
   - `acts` (`str | Iterable[str]`): Example `"BNS"` or `["BNS", "BNSS", "BSA"]` or `["2023-45"]`.

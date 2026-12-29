@@ -1,4 +1,4 @@
-"""Unit & edge-case tests for indian-legal v1.0.0 (unittest & pytest compatible)."""
+"""Unit & edge-case tests for indian-legal v1.0.1 (unittest & pytest compatible)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-# ⚖️ `indian-legal` (`v1.0.0`)
+# ⚖️ `indian-legal` (`v1.0.1`)
 
 A fast, zero-dependency, offline Python library and CLI for **917 Indian Central Acts (1838–2026)**, **40,679 sections**, **47,988 RAG-ready chunks**, and **2,629 old-to-new criminal law mappings** (`IPC ↔ BNS`, `CrPC ↔ BNSS`, `IEA ↔ BSA`).
 
@@ -21,8 +21,8 @@ Then download the dataset once (no token or account needed):
 ```python
 import indian_legal as il
 
-il.download()          # ~123 MB uncompressed (one-time)
-# or skip the chunked file for a smaller ~57 MB download:
+il.download()          # ~118 MB on disk (one-time)
+# or skip the chunked file for a smaller ~55 MB download:
 # il.download(include_chunks=False)
 ```
 
