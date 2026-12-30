@@ -144,18 +144,18 @@ See [`docs/API_REFERENCE.md`](https://github.com/GSMS-B/indian-legal/blob/main/d
 ## License & Citation
 
 - **Package code:** [MIT License](https://github.com/GSMS-B/indian-legal/blob/main/LICENSE)
-- **Downloaded dataset:** **CC BY 4.0** — built from **India Code / Gazette of India**, **Indian Legal Knowledge Base (v3.2.0, Zenodo DOI: [`10.5281/zenodo.25705182`](https://doi.org/10.5281/zenodo.25705182))**, and **Sakshi Parashar (2021), Zenodo DOI: [`10.5281/zenodo.5088102`](https://doi.org/10.5281/zenodo.5088102)**.
+- **Downloaded dataset:** **CC BY 4.0** — **Indian Legal: Central Acts Corpus (`v2.3.3`, Zenodo DOI: [`10.5281/zenodo.25781127`](https://doi.org/10.5281/zenodo.25781127), Concept DOI: [`10.5281/zenodo.25781126`](https://doi.org/10.5281/zenodo.25781126))**, built from **India Code / Gazette of India**, **Indian Legal Knowledge Base (`v3.2.1`, Zenodo DOI: [`10.5281/zenodo.25780007`](https://doi.org/10.5281/zenodo.25780007); previous: `v3.2.0` `25705182`, `v3.1.0` `25677268`; Concept DOI: [`10.5281/zenodo.25677267`](https://doi.org/10.5281/zenodo.25677267))**, and **Sakshi Parashar (2021), Zenodo DOI: [`10.5281/zenodo.5088102`](https://doi.org/10.5281/zenodo.5088102)**.
 
 ```bibtex
 @dataset{indian_legal_knowledge_base_2026,
   author       = {Bugatha, Ganasyam Mani Sankar},
-  title        = {Indian Legal Knowledge Base: Complete Structured JSON Corpus
-                  of 150 Indian Acts and Codes (159 Files, 14,083 Sections)},
+  title        = {Indian Legal Knowledge Base: Structured JSON Corpus of Indian Acts and Codes},
   year         = {2026},
   publisher    = {Zenodo / Hugging Face},
-  version      = {3.2.0},
-  doi          = {10.5281/zenodo.25705182},
-  url          = {https://doi.org/10.5281/zenodo.25677267}
+  version      = {v3.2.1},
+  doi          = {10.5281/zenodo.25780007},
+  url          = {https://doi.org/10.5281/zenodo.25677267},
+  note         = {Concept DOI (always latest): 10.5281/zenodo.25677267. Previous versions: v3.2.0 (10.5281/zenodo.25705182), v3.1.0 (10.5281/zenodo.25677268).}
 }
 
 @dataset{parashar_2021_annotated_central_acts,
@@ -173,10 +173,13 @@ See [`docs/API_REFERENCE.md`](https://github.com/GSMS-B/indian-legal/blob/main/d
   author       = {Bugatha, Ganasyam Mani Sankar},
   title        = {Indian Legal: Central Acts Corpus (1838–2026)},
   year         = {2026},
+  publisher    = {Zenodo},
   version      = {v2.3.3},
   license      = {CC-BY-4.0},
-  note         = {Maintained independently by GSMS-B. Built from India Code,
-                  Indian Legal Knowledge Base (v3.2.0), and Parashar (2021)
+  doi          = {10.5281/zenodo.25781127},
+  url          = {https://doi.org/10.5281/zenodo.25781126},
+  note         = {Maintained independently by GSMS-B. Concept DOI (always latest): 10.5281/zenodo.25781126. Built from India Code,
+                  Indian Legal Knowledge Base (v3.2.1, DOI: 10.5281/zenodo.25780007), and Parashar (2021)
                   Zenodo DOI: 10.5281/zenodo.5088102.}
 }
 ```
@@ -184,7 +187,11 @@ See [`docs/API_REFERENCE.md`](https://github.com/GSMS-B/indian-legal/blob/main/d
 > **Related Paper (Upstream Dataset):** Parashar, S. et al. (2023). *CASRank: A ranking algorithm for legal statute retrieval*. DOI: [`10.1007/s11042-023-15464-0`](https://doi.org/10.1007/s11042-023-15464-0).
 
 ### Related Links
+- **PyPI Package:** https://pypi.org/project/indian-legal/
 - **917-Act Corpus (GitHub):** https://github.com/GSMS-B/indian-legal-central-acts-corpus
 - **917-Act Corpus (Hugging Face):** https://huggingface.co/datasets/GSMS-B/indian-legal-central-acts-corpus
 - **917-Act Corpus (Kaggle):** https://www.kaggle.com/datasets/gsmsb06/indian-legal-central-acts-corpus
+- **917-Act Corpus (Zenodo Concept DOI — always latest):** https://doi.org/10.5281/zenodo.25781126
+- **917-Act Corpus (Zenodo v2.3.3 DOI):** https://doi.org/10.5281/zenodo.25781127
 - **150-Act Indian Legal Knowledge Base Archive (Zenodo Concept DOI — always latest):** https://doi.org/10.5281/zenodo.25677267
+- **150-Act Indian Legal Knowledge Base (v3.2.1 DOI):** https://doi.org/10.5281/zenodo.25780007 *(previous: [v3.2.0](https://doi.org/10.5281/zenodo.25705182), [v3.1.0](https://doi.org/10.5281/zenodo.25677268))*

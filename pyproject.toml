@@ -63,7 +63,8 @@ Issues = "https://github.com/GSMS-B/indian-legal/issues"
 Dataset-GitHub = "https://github.com/GSMS-B/indian-legal-central-acts-corpus"
 Dataset-HuggingFace = "https://huggingface.co/datasets/GSMS-B/indian-legal-central-acts-corpus"
 Dataset-Kaggle = "https://www.kaggle.com/datasets/gsmsb06/indian-legal-central-acts-corpus"
-Zenodo = "https://doi.org/10.5281/zenodo.25677267"
+Zenodo-Corpus = "https://doi.org/10.5281/zenodo.25781126"
+Zenodo-KB = "https://doi.org/10.5281/zenodo.25677267"
 
 [tool.setuptools.packages.find]
 where = ["src"]
