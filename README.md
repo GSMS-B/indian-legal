@@ -4,24 +4,9 @@
   &#9878;&#65039; Open-source Python infrastructure for Indian Central Acts. &#9878;&#65039;
 </p>
 
-</div>
-
-```text
-
-        ██╗ ██╗  ██╗ █████╗  ██╗  ████╗  ██╗  ██╗       ██╗    █████╗  █████╗   ████╗  ██╗
-        ██║ ███╗ ██║ ██╔═██╗ ██║ ██╔═██╗ ███╗ ██║       ██║    ██╔══╝ ██╔═══╝  ██╔═██╗ ██║
-        ██║ ████╗██║ ██║ ██║ ██║ ██████║ ████╗██║ ████╗ ██║    ████╗  ██║ ███╗ ██████║ ██║
-        ██║ ██╔████║ ██║ ██║ ██║ ██╔═██║ ██╔████║ ╚═══╝ ██║    ██╔═╝  ██║  ██║ ██╔═██║ ██║
-        ██║ ██║╚███║ █████╔╝ ██║ ██║ ██║ ██║╚███║       █████╗ █████╗ ╚█████╔╝ ██║ ██║ █████╗
-        ╚═╝ ╚═╝ ╚══╝ ╚════╝  ╚═╝ ╚═╝ ╚═╝ ╚═╝ ╚══╝       ╚════╝ ╚════╝  ╚════╝  ╚═╝ ╚═╝ ╚════╝
-
-      -----------------------------------------------------------------------------------------
-              T H E   L A W   O F   I N D I A ,   I N   O N E   L O C A L   I M P O R T
-      -----------------------------------------------------------------------------------------
-
-```
-
-<div align="center">
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GSMS-B/indian-legal/main/docs/images/banner.png" alt="INDIAN-LEGAL — The Law of India, in One Local Import" width="100%" />
+</p>
 
 **Fast, zero-dependency, offline Python library & CLI for Indian statutory law.**
 
@@ -40,7 +25,7 @@
   <a href="https://creativecommons.org/licenses/by/4.0/"><img src="https://img.shields.io/badge/data-CC%20BY%204.0-0284c7" alt="Data License: CC BY 4.0" /></a>
   <a href="https://github.com/GSMS-B/indian-legal/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/dependencies-0-0d9488" alt="Zero Dependencies" /></a>
   <br />
-  <a href="https://pypi.org/project/indian-legal/"><img src="https://img.shields.io/pypi/v/indian-legal?color=2563eb&label=PyPI&logo=pypi&logoColor=white" alt="PyPI Version" /></a>
+  <a href="https://pypi.org/project/indian-legal/"><img src="https://img.shields.io/badge/PyPI-indian--legal-2563eb?logo=pypi&logoColor=white" alt="PyPI Package" /></a>
 </p>
 
 <p align="center">
@@ -48,7 +33,7 @@
   <a href="#what-you-get">What You Get</a> &middot;
   <a href="#install">Install</a> &middot;
   <a href="#quick-start">Quick Start</a> &middot;
-  <a href="#command-line-tool-indian-legal">CLI</a> &middot;
+  <a href="#interactive-terminal-ui-tui--cli-indian-legal">TUI &amp; CLI</a> &middot;
   <a href="#full-documentation">Docs</a> &middot;
   <a href="#dataset-coverage--limitations">Coverage</a> &middot;
   <a href="#license--citation">Citation</a> &middot;
@@ -69,6 +54,7 @@
 - **&#128269; Instant offline search:** Builds one local SQLite FTS5/BM25 search index (`corpus.db`) inside `~/.cache/indian-legal/` once — query all 40,679 sections in milliseconds with no internet connection.
 - **&#128260; Old-to-new criminal law mappings:** **2,629 bidirectional mappings** (`IPC ↔ BNS`, `CrPC ↔ BNSS`, `IEA ↔ BSA`) with side-by-side full text comparison.
 - **&#128209; Footnotes, schedules & lineage:** Fetch supplementary materials (`footnotes`, `schedules`, `annexures`, `appendices`, `forms`) on demand without bloating the default download, and trace which Acts repealed or replaced another with `get_act_lineage()`.
+- **&#128421;&#65039; Interactive Terminal UI (TUI):** Run bare `indian-legal` (or `python -m indian_legal`) in a terminal to open a guided, color-aware menu — search offline, read multiple sections, browse chapters, compare criminal codes, trace lineage, inspect footnotes/schedules, download the corpus, and export results without memorizing flags.
 - **&#129302; Ready for RAG & machine learning:** **47,988 lossless chunks** tagged with snapshot dates and section statuses, plus safe `active_only` filtering and leakage-free `train_val_split()` grouped by Act.
 - **&#128161; Human-friendly lookups:** Use short acronyms (`BNS`, `IPC`, `DPDP`, `RTI`, `COI`, `SEBI`, and 100+ more), official names, Act IDs, or even misspelled names and aliases — works with integers or strings (`103`, `"103"`, `"s. 103"`, `"45-IA"`).
 - **&#128230; Zero runtime dependencies:** Pure Python (`sqlite3` + `fts5` built in, Python `3.9`–`3.13`), fully typed (`py.typed`), thread-safe for web apps (FastAPI/Streamlit), and callable via `indian-legal` or `python -m indian_legal`. No API keys — downloads directly from public **Hugging Face** (with **GitHub** fallback).
@@ -175,14 +161,23 @@ print(len(splits["train"]), len(splits["val"]), len(splits["test"]))
 
 ---
 
-## Command-Line Tool (`indian-legal`)
+## Interactive Terminal UI (TUI) & CLI (`indian-legal`)
 
-Run bare `indian-legal` (or `python -m indian_legal`) in an interactive terminal to launch the guided **interactive menu** — browse Acts, search sections, read chapters, compare old/new criminal codes, trace repeal lineage, inspect footnotes/schedules, download the corpus, and export results without memorizing flags. When stdin/stdout is piped or non-interactive, bare `indian-legal` prints help and exits cleanly with code `2`.
+Run bare `indian-legal` (or `python -m indian_legal`) in any interactive terminal to launch the built-in **Terminal UI (TUI)** — zero extra installs, pure Python, responsive to terminal width (`wide` / `medium` / `narrow`), with live ANSI colors and pure ASCII fallback when needed:
 
-Or call any of the 18 subcommands directly (use `python -m indian_legal` if your `Scripts` folder is not on `PATH`):
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GSMS-B/indian-legal/main/docs/images/tui-home.png" alt="indian-legal v1.3.0 Interactive Terminal UI" width="100%" />
+</p>
+
+- **Read & Search (`[1]`–`[3]`):** BM25 search with optional Act, active-only, and year filters; single/multi-section reader (handles `101, s. 103`, `Art. 21`, `45IA` / `45-IA`); and ordered chapter browser with pagination.
+- **Compare & Explore (`[4]`–`[7]`):** Side-by-side criminal law comparisons across all 6 directions, Act finder/browser by status or year, interactive repeal/replacement lineage drill-down, and on-demand footnotes/schedules/annexures/appendices/forms.
+- **Data & Setup (`[8]`–`[9]`):** Guided first-run download (full `123.54 MB`, core `57.14 MB`, single-Act JSONs, or existing Kaggle/local folder), SHA-256 verification, index rebuild, and safe cache clearing (requires typing exact `yes`).
+- **Built-in guidance:** Every screen includes a copyable direct CLI shortcut, a two-step `.json` / `.jsonl` / `.csv` export flow with overwrite protection, and `/b` (back), `/m` (main menu), or `Ctrl+C` navigation. When `stdin`/`stdout` is piped or non-interactive, bare `indian-legal` prints help and exits cleanly with code `2`.
+
+Or call any of the 18 CLI subcommands directly (use `python -m indian_legal` if your `Scripts` folder is not on `PATH`):
 
 ```bash
-# Interactive menu (TTY only)
+# Interactive Terminal UI (TUI — TTY only)
 indian-legal                                                # opens guided terminal menu
 
 # Setup & maintenance
