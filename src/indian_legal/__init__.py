@@ -3,12 +3,17 @@
 from .api import (
     ACTIVE_STATUSES,
     VALID_DIRECTIONS,
+    VALID_SUPPLEMENTARY_KINDS,
     compare_sections,
     export,
     get_act,
+    get_act_lineage,
     get_chapter,
+    get_footnotes,
+    get_schedules,
     get_section,
     get_sections,
+    get_supplementary,
     iter_chunks,
     iter_sections,
     list_acts,
@@ -39,13 +44,14 @@ from .exceptions import (
     SectionNotFoundError,
 )
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 __all__ = [
     "__version__",
     "CORPUS_VERSION",
     "ACTIVE_STATUSES",
     "VALID_DIRECTIONS",
+    "VALID_SUPPLEMENTARY_KINDS",
     # Setup & cache
     "download",
     "download_acts",
@@ -54,16 +60,20 @@ __all__ = [
     "verify",
     "clear_cache",
     "build_index",
-    # Discovery
+    # Discovery & lineage
     "list_acts",
     "get_act",
+    "get_act_lineage",
     "resolve_act",
     "list_chapters",
-    # Reading
+    # Reading & supplementary material
     "get_section",
     "get_sections",
     "get_chapter",
     "iter_sections",
+    "get_supplementary",
+    "get_footnotes",
+    "get_schedules",
     # Search
     "search",
     # Criminal law concordance

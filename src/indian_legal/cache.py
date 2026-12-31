@@ -159,12 +159,22 @@ def _reset_custom_data_dir() -> None:
         _ACTIVE_DB_RESET_CALLBACK()
 
 
-def _sha256_file(path: Path) -> str:
+def _hash_and_count_file(path: Path) -> tuple[str, int]:
+    """Compute SHA-256 hex digest and non-empty line count in a single pass."""
     h = hashlib.sha256()
+    rows = 0
+    pending = b""
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
-    return h.hexdigest()
+            parts = (pending + chunk).split(b"\n")
+            pending = parts[-1]
+            for line in parts[:-1]:
+                if line.strip():
+                    rows += 1
+    if pending.strip():
+        rows += 1
+    return h.hexdigest(), rows
 
 
 _VALID_SOURCES = frozenset({"auto", "huggingface", "github"})
@@ -218,8 +228,9 @@ def _download_file_atomic(
     *,
     label: str = "",
     progress: bool = True,
-) -> tuple[str, int]:
-    """Download from the first working URL atomically using a temporary file."""
+    count_rows: bool = False,
+) -> tuple[str, int, str, int]:
+    """Download from the first working URL atomically with single-pass SHA-256."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     errors: list[str] = []
     display_label = label or dest.name
@@ -232,15 +243,19 @@ def _download_file_atomic(
         try:
             from . import __version__
 
+            mirror = "Hugging Face" if "huggingface.co" in url else "GitHub"
+            emit_status(f"{display_label}: connecting to {mirror}...", enabled=progress)
             req = urllib.request.Request(
                 url,
                 headers={"User-Agent": f"indian-legal-python/{__version__}"},
             )
+            hasher = hashlib.sha256()
+            row_count = 0
+            pending = b""
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if resp.status >= 400:
                     raise DownloadError(f"HTTP {resp.status} from {url}")
                 total = _parse_content_length(getattr(resp, "headers", None))
-                mirror = "Hugging Face" if "huggingface.co" in url else "GitHub"
                 bar = ProgressBar(
                     f"{display_label} [{mirror}]",
                     total=total,
@@ -253,7 +268,16 @@ def _download_file_atomic(
                         if not chunk:
                             break
                         out.write(chunk)
+                        hasher.update(chunk)
+                        if count_rows:
+                            parts = (pending + chunk).split(b"\n")
+                            pending = parts[-1]
+                            for line in parts[:-1]:
+                                if line.strip():
+                                    row_count += 1
                         bar.update(len(chunk))
+            if count_rows and pending.strip():
+                row_count += 1
             size = tmp_path.stat().st_size
             if size < min_bytes:
                 raise DownloadError(f"Downloaded file too small ({size} bytes) from {url}")
@@ -266,7 +290,7 @@ def _download_file_atomic(
                     )
             tmp_path.replace(dest)
             bar.finish()
-            return url, size
+            return url, size, hasher.hexdigest(), row_count
         except (urllib.error.URLError, TimeoutError, OSError, DownloadError) as exc:
             if bar is not None:
                 bar.abort()
@@ -353,27 +377,37 @@ def download(
         if target.is_file() and target.stat().st_size > 0 and not force:
             size = target.stat().st_size
             total_bytes += size
-            if fn not in manifest:
+            entry = manifest.get(fn)
+            if (
+                not isinstance(entry, dict)
+                or entry.get("size") != size
+                or "sha256" not in entry
+                or not isinstance(entry.get("rows"), int)
+            ):
+                digest, rows = _hash_and_count_file(target)
                 manifest[fn] = {
                     "size": size,
-                    "sha256": _sha256_file(target),
-                    "source": "cached",
+                    "sha256": digest,
+                    "rows": rows,
+                    "source": (entry.get("source") if isinstance(entry, dict) else None) or "cached",
                 }
             emit_status(f"{label} (cached, {format_size(size)})", enabled=progress)
             continue
         urls = _candidate_urls(fn, source=validated_source)
-        used_url, size = _download_file_atomic(
+        used_url, size, digest, rows = _download_file_atomic(
             urls,
             target,
             timeout=timeout,
             min_bytes=1024,
             label=label,
             progress=progress,
+            count_rows=True,
         )
         total_bytes += size
         manifest[fn] = {
             "size": size,
-            "sha256": _sha256_file(target),
+            "sha256": digest,
+            "rows": rows,
             "source": used_url,
         }
 
@@ -547,7 +581,7 @@ def download_acts(
             f"{GH_RAW_BASE_URL}/acts/{fname}",
             f"{HF_BASE_URL}/acts/{fname}",
         ]
-        _, size = _download_file_atomic(
+        _, size, _, _ = _download_file_atomic(
             urls,
             target,
             timeout=timeout,
@@ -563,6 +597,47 @@ def download_acts(
         enabled=progress,
     )
     return paths
+
+
+def load_act_json(
+    act_id: str,
+    output_file: str | None,
+    *,
+    auto_download: bool = True,
+    progress: bool = True,
+) -> tuple[dict, str]:
+    """Load one full per-Act JSON file (local corpus, cache, or on-demand download).
+
+    Returns ``(payload_dict, source_location_str)``.
+    """
+    if not output_file:
+        raise CorpusNotFoundError(
+            f"Act {act_id!r} does not have an output_file recorded in acts.jsonl."
+        )
+    fname = Path(output_file).name
+    candidates: list[tuple[Path, str]] = []
+    # 1. Check active data dir (supports offline local repos and Kaggle mounts).
+    try:
+        active_dir = get_data_dir(require_exists=False)
+        candidates.append((active_dir / "acts" / fname, "local_corpus"))
+    except CorpusNotFoundError:
+        pass
+    # 2. Check standalone download_acts() cache directory.
+    candidates.append((get_cache_root() / "acts" / fname, "cache"))
+
+    for path, origin in candidates:
+        if path.is_file() and path.stat().st_size > 0:
+            return json.loads(path.read_text(encoding="utf-8")), origin
+
+    if not auto_download:
+        raise CorpusNotFoundError(
+            f"Full Act JSON for {act_id!r} ({fname}) is not cached locally. "
+            f"Call `indian_legal.download_acts([{act_id!r}])` or pass auto_download=True."
+        )
+    paths = download_acts([act_id], progress=progress)
+    if not paths or not paths[0].is_file():
+        raise DownloadError(f"Unable to download full Act JSON for {act_id!r}.")
+    return json.loads(paths[0].read_text(encoding="utf-8")), "downloaded"
 
 
 def verify(*, progress: bool = True) -> dict:
@@ -607,18 +682,20 @@ def verify(*, progress: bool = True) -> dict:
             file_report[fn] = {"present": False}
             continue
         size = fp.stat().st_size
-        checksum_ok: bool | None = None
-        if fn in manifest and "sha256" in manifest[fn]:
-            actual = _sha256_file(fp)
-            checksum_ok = actual == manifest[fn]["sha256"]
-            if not checksum_ok:
-                errors.append(f"SHA-256 mismatch for {fn}")
+        expected_sha = (
+            manifest[fn]["sha256"]
+            if isinstance(manifest.get(fn), dict) and "sha256" in manifest[fn]
+            else None
+        )
+        hasher = hashlib.sha256() if expected_sha is not None else None
         bar = ProgressBar(label, total=size, enabled=progress)
         bar.start()
         row_count = 0
         bad_lines = 0
         with fp.open("rb") as f:
             for raw_line in f:
+                if hasher is not None:
+                    hasher.update(raw_line)
                 bar.update(len(raw_line))
                 line = raw_line.decode("utf-8", errors="replace")
                 if not line.strip():
@@ -628,6 +705,11 @@ def verify(*, progress: bool = True) -> dict:
                     row_count += 1
                 except json.JSONDecodeError:
                     bad_lines += 1
+        checksum_ok: bool | None = None
+        if hasher is not None:
+            checksum_ok = hasher.hexdigest() == expected_sha
+            if not checksum_ok:
+                errors.append(f"SHA-256 mismatch for {fn}")
         if bad_lines:
             errors.append(f"{fn} has {bad_lines} invalid JSON lines")
         sha_note = (
@@ -681,16 +763,45 @@ def info() -> dict:
             "counts": {},
         }
 
+    manifest: dict = {}
+    manifest_path = dd / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                manifest = loaded
+        except json.JSONDecodeError:
+            manifest = {}
+
+    idx_path = get_index_path(dd)
+    db_counts: dict[str, int] | None = None
+    if idx_path.is_file():
+        from .db import get_indexed_counts
+
+        db_counts = get_indexed_counts(idx_path)
+
     total_bytes = 0
     counts: dict[str, int] = {}
     for fn in list(CORE_FILES) + list(OPTIONAL_FILES):
         fp = dd / fn
-        if fp.is_file():
-            total_bytes += fp.stat().st_size
-            with fp.open("r", encoding="utf-8") as f:
-                counts[fn.replace(".jsonl", "")] = sum(1 for line in f if line.strip())
+        if not fp.is_file():
+            continue
+        size = fp.stat().st_size
+        total_bytes += size
+        key = fn.replace(".jsonl", "")
+        entry = manifest.get(fn)
+        if (
+            isinstance(entry, dict)
+            and entry.get("size") == size
+            and isinstance(entry.get("rows"), int)
+        ):
+            counts[key] = entry["rows"]
+        elif db_counts is not None and key in db_counts:
+            counts[key] = db_counts[key]
+        else:
+            with fp.open("rb") as f:
+                counts[key] = sum(1 for line in f if line.strip())
 
-    idx_path = get_index_path(dd)
     return {
         "downloaded": True,
         "corpus_version": CORPUS_VERSION,

@@ -1,15 +1,15 @@
-# `indian-legal` v1.1.0 — Complete API Reference
+# `indian-legal` v1.2.0 — Complete API Reference
 
-Every public function (**21 total**), parameter, return structure, exception (**8 total**), and CLI option is documented below in plain English.
+Every public function (**25 total**), parameter, return structure, exception (**8 total**), and CLI subcommand (**18 total**) is documented below in plain English.
 
-> **Important:** Nothing is downloaded silently when you run `import indian_legal`. Call `indian_legal.download()` once, or call `indian_legal.set_data_dir("/path/to/data")` to use an existing local or Kaggle dataset folder. All sizes use **decimal megabytes (`1 MB = 1,000,000 bytes`)** consistently across the library and docs. All progress output goes to **`sys.stderr`** so `sys.stdout` (including `--json` pipes) is never corrupted.
+> **Important:** Nothing is downloaded silently when you run `import indian_legal`. Call `indian_legal.download()` once, or call `indian_legal.set_data_dir("/path/to/data")` to use an existing local or Kaggle dataset folder. All sizes use **decimal megabytes (`1 MB = 1,000,000 bytes`)** consistently across the library and docs. All progress output goes to **`sys.stderr`** so `sys.stdout` (including `--json` pipes) is never corrupted. Connections are **thread-safe** (`threading.local()` with generation-based invalidation) and the package ships PEP 561 type markers (`py.typed`).
 
 ---
 
 ## 1. Setup, Download & Cache Management
 
 ### `download(version=None, include_chunks=True, force=False, source="auto", timeout=120, progress=True)`
-Downloads the pinned dataset (`v2.3.3`) into `~/.cache/indian-legal/data/v2.3.3/` with **no API keys required**. Uses public Hugging Face direct URLs by default, with automatic fallback to GitHub (`media.githubusercontent.com` for LFS files, `raw.githubusercontent.com` for regular files). Files are written atomically via `.part` temporary files and recorded with SHA-256 checksums in `manifest.json`.
+Downloads the pinned dataset (`v2.3.3`) into `~/.cache/indian-legal/data/v2.3.3/` with **no API keys required**. Prints `Connecting to <mirror>...` before opening HTTP connections, uses public Hugging Face direct URLs by default with automatic fallback to GitHub (`media.githubusercontent.com` for LFS files, `raw.githubusercontent.com` for regular files), writes atomically via `.part` temporary files, and computes SHA-256 checksums + row counts in a single pass saved in `manifest.json`.
 
 - **Parameters:**
   - `version` (`str | None`): Defaults to `"v2.3.3"`.
@@ -45,10 +45,10 @@ Uses any existing folder containing `acts.jsonl`, `sections.jsonl`, and `mapping
 - **Raises:** `CorpusNotFoundError` if the folder does not exist or lacks required files.
 
 ### `info()`
-Returns a status summary dict with `downloaded`, `corpus_version`, `data_dir`, `cache_root`, `index_ready`, `total_size_mb` (decimal MB), `has_chunks`, and `counts`.
+Returns a fast status summary dict with `downloaded`, `corpus_version`, `data_dir`, `cache_root`, `index_ready`, `total_size_mb` (decimal MB), `has_chunks`, and `counts`. Reuses cached row counts from `manifest.json` (when file size matches) or reads `COUNT(*)` directly from the SQLite index when ready, falling back to line-counting only when needed.
 
 ### `verify(progress=True)`
-Checks every local JSONL file exists, parses cleanly line by line, and matches its recorded SHA-256 checksum (if downloaded via `download()`). Prints progress to `sys.stderr` when `progress=True`. Returns `{"ok": bool, "data_dir": str, "version": str, "counts": dict, "files": dict, "errors": list}`.
+Performs a **single-pass** check verifying every local JSONL file exists, parses cleanly line by line, and matches its recorded SHA-256 checksum (if present in `manifest.json`). Prints progress to `sys.stderr` when `progress=True`. Returns `{"ok": bool, "data_dir": str, "version": str, "counts": dict, "files": dict, "errors": list}`.
 
 ### `clear_cache(confirm=True)`
 Deletes `~/.cache/indian-legal/` (both downloads and SQLite indexes). Pass `confirm=False` to preview how many decimal MB would be freed without deleting anything.
@@ -79,8 +79,12 @@ Fetches metadata for one Act by `act_id` (`"2023-45"`), acronym (`"BNS"`, `"DPDP
 - **Returned keys:** `act_id`, `act_name`, `year`, `act_number`, `enactment_date`, `act_definition`, `status`, `repealed_by`, `replaced_by`, `repealed_by_refs` (best-effort parsed `act_id`s), `replaced_by_refs`, `text_source`, `source_file`, `output_file`, `total_sections`, `supplementary_counts`.
 - **Raises:** `ActNotFoundError` or `AmbiguousActError`.
 
+### `get_act_lineage(act, prefer_active=True)`
+Returns forward and reverse repeal/replacement links for an Act:
+- **Returned keys:** `act_id`, `act_name`, `status`, `repealed_by` (raw text), `replaced_by` (raw text), `repealed_by_acts`, `replaced_by_acts` (summary dicts for valid Central Act IDs inside the corpus), `unresolved_repealed_by_ids`, `unresolved_replaced_by_ids` (IDs outside the 917-Act corpus), `repeals`, and `replaces` (reverse lookup across all Acts).
+
 ### `resolve_act(query, top_k=5)`
-Ranks candidate Acts using exact `act_id`, curated alias map (111 common Indian law acronyms/names), exact normalized title, substring match, and `difflib` fuzzy matching. Always returns a `list[dict]` (each with `score` and `match_type`), or `[]` if nothing is close.
+Ranks candidate Acts using exact `act_id`, curated alias map (111 common Indian law acronyms/names), exact normalized title, substring match, `difflib` fuzzy matching across official titles **and** indexed `ACT_ALIASES` keys (so typos like `"Arbitraton Act"` resolve to `1996-26`), and a low-priority auto-generated initials fallback (skipping `the`, `of`, `and`, `for`, `in`, `act`; used only in `resolve_act()`, never in `get_act()`). Always returns a `list[dict]` (each with `score` and `match_type`), or `[]` if nothing is close.
 
 > For topic queries like `"murder law"` or `"cheque bounce"`, use `search("murder")` or `search("dishonour of cheque")` instead.
 
@@ -99,10 +103,23 @@ Returns a single section (or Constitutional Article).
 - **Missing section:** raises `SectionNotFoundError` (with nearby suggestions) if `strict=True`, or returns `None` if `strict=False`.
 
 ### `get_sections(act, section_numbers, strict=False, prefer_active=True)`
-Batch-fetches multiple sections while **preserving input order**.
+Batch-fetches one or more sections while **preserving input order**. Accepts a single `int` / `str` (e.g. `"103"` — wrapped safely, never iterated character by character) or a sequence of section numbers, always returning `list[dict]`.
 
 - `strict=False` (default): skips missing numbers and returns found sections as `list[dict]`.
 - `strict=True`: raises `SectionNotFoundError` listing all missing section numbers.
+
+### `get_supplementary(act, kind=None, auto_download=True, prefer_active=True, progress=True)`
+Loads supplementary material from an Act's full JSON file without adding any size to the default download. Checks the active corpus `acts/` folder first (offline), then the `download_acts()` cache, and finally downloads just that single Act JSON if `auto_download=True`.
+
+- `kind` (`str | None`): Optional category (`"footnotes"`, `"schedules"`, `"annexures"`, `"appendices"`, or `"forms"`; exported as `VALID_SUPPLEMENTARY_KINDS`).
+- Returns `{"act_id", "act_name", "status", "source", "counts", "supplementary_material"}` when `kind=None`, or `{"act_id", "act_name", "status", "source", "kind", "data"}` when `kind` is specified.
+- Raises `ValueError` for invalid `kind`, or `CorpusNotFoundError` when missing and `auto_download=False`.
+
+### `get_footnotes(act, auto_download=True, prefer_active=True, progress=True)`
+Act-only wrapper returning `{"act_id", "act_name", "status", "source", "footnotes"}` (no `section` parameter because footnotes in 720 of 726 non-empty Acts are page-keyed).
+
+### `get_schedules(act, auto_download=True, prefer_active=True, progress=True)`
+Act-only wrapper returning `{"act_id", "act_name", "status", "source", "schedules"}` (schedule headings vary across Acts, e.g. `'SCHEDULE'`, `'SCHEDULE I'`, `'SCHEDULE OF FORMS'`).
 
 ### `get_chapter(act, chapter_number, strict=True, prefer_active=True)`
 Returns every section in a chapter as `list[dict]`. Normalizes Roman numerals (`"VI"`), digits (`"2"`), `"PART III"`, trailing periods (`"III."`), and spaced letters (`"VII A"`).
@@ -186,20 +203,44 @@ All exceptions inherit from `IndianLegalError`:
 
 ## 9. CLI Reference
 
-All CLI commands automatically configure UTF-8 output (safe on Windows PowerShell `cp1252`), send progress/export summaries to `stderr`, support `--json` and `--out` for scripting, and catch `IndianLegalError` / `ValueError` / `TypeError` to print a clean message with exit code `1`.
+Run via `indian-legal` or `python -m indian_legal`. All CLI commands automatically configure UTF-8 output (safe on Windows PowerShell `cp1252`), send progress/export summaries to `stderr`, support `--json` and `--out` for scripting, and catch `IndianLegalError` / `ValueError` / `TypeError` to print a clean message with exit code `1`.
 
 ```bash
 indian-legal --version
-indian-legal download [--no-chunks] [--force] [--source auto|huggingface|github] [--no-progress]
+indian-legal download [--no-chunks] [--force] [--source auto|huggingface|github] [--no-progress] [--no-index]
+indian-legal download-acts ACT [ACT ...] [--dest DIR] [--force] [--no-progress] [--json]
 indian-legal info [--json]
+indian-legal verify [--no-progress] [--json]
+indian-legal build-index [--force] [--no-progress]
+indian-legal clear-cache [--dry-run] [--yes] [--json]
 indian-legal acts [--status STATUS] [--year-from YEAR] [--year-to YEAR] [--limit N] [--out PATH] [--json]
-indian-legal get ACT SECTION [--out PATH] [--json]
+indian-legal resolve QUERY [--top N] [--out PATH] [--json]
+indian-legal chapters ACT [--out PATH] [--json]
+indian-legal lineage ACT [--out PATH] [--json]
+indian-legal get ACT SECTION [SECTION ...] [--out PATH] [--json]
 indian-legal chapter ACT CHAPTER_NUMBER [--out PATH] [--json]
-indian-legal search QUERY [--act ACT] [--active-only] [--top N] [--out PATH] [--json]
+indian-legal footnotes ACT [--no-download] [--out PATH] [--json]
+indian-legal schedules ACT [--no-download] [--out PATH] [--json]
+indian-legal supplementary ACT [--kind footnotes|schedules|annexures|appendices|forms] [--no-download] [--out PATH] [--json]
+indian-legal search QUERY [--act ACT] [--status STATUS] [--year-from YEAR] [--year-to YEAR] [--active-only] [--top N] [--out PATH] [--json]
 indian-legal map DIRECTION SECTION [--out PATH] [--json]
 indian-legal compare DIRECTION SECTION [--out PATH] [--json]
 ```
 
+- `download`: automatically builds the SQLite search index after downloading (pass `--no-index` to skip).
+- `get`: passing 1 section returns the single record (exact `v1.1.0` format); passing 2+ sections calls `get_sections()` and returns a list on `--json`.
+- `clear-cache`: previews cache size safely by default; requires `--yes` (and no `--dry-run`) to delete.
 - `acts`: `--limit 0` means all rows. When `--out` is passed without an explicit `--limit`, **all** matching rows are exported automatically.
 - `search`: `--top 0` means all matches. When `--out` is passed, `--top` (default `10`) is respected unless `--top 0` is given.
-- `chapter`: displays **`Art. 12`** (instead of `s. 12`) for the Constitution of India.
+- `chapter`: displays **`Art. 12`** (instead of `s. 12`) for the Constitution of India and preserves `Chapter PART III`.
+
+### Companion Links
+- **917-Act Corpus (GitHub / HF / Kaggle / Internet Archive / Zenodo):**
+  - https://github.com/GSMS-B/indian-legal-central-acts-corpus
+  - https://huggingface.co/datasets/GSMS-B/indian-legal-central-acts-corpus
+  - https://www.kaggle.com/datasets/gsmsb06/indian-legal-central-acts-corpus
+  - https://archive.org/details/indian-legal-central-acts-corpus
+  - https://doi.org/10.5281/zenodo.25781126 (Concept DOI — always latest)
+  - https://doi.org/10.5281/zenodo.25781127 (`v2.3.3`)
+- **Indian Legal Knowledge Base (`v3.2.1`):** https://doi.org/10.5281/zenodo.25677267 · https://huggingface.co/datasets/GSMS-B/indian-legal-knowledge-base-json
+- **Indian Legal MCP Server:** https://huggingface.co/spaces/GSMS-B/indian-legal-mcp

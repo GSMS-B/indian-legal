@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, NamedTuple, Sequence
 
 from .aliases import ACT_ALIASES
-from .cache import get_data_dir
-from .db import get_connection, register_reset_callback
+from .cache import get_data_dir, load_act_json
+from .db import get_connection, get_generation, register_reset_callback
 from .progress import emit_status, format_size
 from .exceptions import (
     ActNotFoundError,
@@ -41,6 +41,10 @@ from .normalize import (
 # Allowlist for "currently active law" filtering (safer than blocklists when new statuses appear).
 ACTIVE_STATUSES = frozenset({"in_force", "constitutional"})
 INACTIVE_SECTION_STATUSES = frozenset({"omitted", "repealed"})
+VALID_SUPPLEMENTARY_KINDS = frozenset(
+    {"footnotes", "schedules", "annexures", "appendices", "forms"}
+)
+_INITIALS_STOPWORDS = frozenset({"the", "of", "and", "for", "in", "act"})
 
 VALID_DIRECTIONS = InvalidDirectionError.VALID_DIRECTIONS
 _DIRECTION_ACTS: dict[str, tuple[str, str]] = {
@@ -145,6 +149,12 @@ def _char_trigrams(text: str) -> frozenset[str]:
     return frozenset(s[i : i + 3] for i in range(len(s) - 2))
 
 
+def _make_initials(name_norm: str) -> str:
+    """Build lowercase initials for an Act name, skipping common stop words."""
+    parts = [tok[0] for tok in name_norm.split() if tok and tok not in _INITIALS_STOPWORDS]
+    return "".join(parts)
+
+
 class _ActEntry(NamedTuple):
     act_id: str
     name_norm: str
@@ -155,20 +165,39 @@ class _ActEntry(NamedTuple):
     is_active: bool
 
 
+class _AliasEntry(NamedTuple):
+    alias_norm: str
+    entry_pos: int
+    tokens: frozenset[str]
+    trigram_count: int
+
+
 class _ActIndex:
     """Lightweight pre-normalized in-memory index for fast ``resolve_act()`` lookups."""
 
-    __slots__ = ("conn", "entries", "by_id", "by_name_year", "by_name", "trigram_postings")
+    __slots__ = (
+        "generation",
+        "entries",
+        "by_id",
+        "by_name_year",
+        "by_name",
+        "by_initials",
+        "trigram_postings",
+        "alias_entries",
+        "alias_trigram_postings",
+    )
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        self.conn = conn
+    def __init__(self, conn: sqlite3.Connection, generation: int) -> None:
+        self.generation = generation
         rows = conn.execute(
             "SELECT act_id, name_norm, name_year_norm, year, status FROM acts"
         ).fetchall()
         entries: list[_ActEntry] = []
         by_id: dict[str, _ActEntry] = {}
+        id_to_pos: dict[str, int] = {}
         by_name_year: dict[str, list[_ActEntry]] = {}
         by_name: dict[str, list[_ActEntry]] = {}
+        by_initials: dict[str, list[_ActEntry]] = {}
         trigram_postings: dict[str, list[int]] = {}
         for idx_num, r in enumerate(rows):
             aid = r["act_id"]
@@ -188,8 +217,12 @@ class _ActIndex:
             )
             entries.append(entry)
             by_id[aid.upper()] = entry
+            id_to_pos[aid.upper()] = idx_num
             by_name_year.setdefault(ny, []).append(entry)
             by_name.setdefault(nn, []).append(entry)
+            initials = _make_initials(nn)
+            if len(initials) >= 3:
+                by_initials.setdefault(initials, []).append(entry)
             for tg in tris:
                 trigram_postings.setdefault(tg, []).append(idx_num)
 
@@ -197,13 +230,41 @@ class _ActIndex:
             bucket.sort(key=lambda e: -e.year_sort)
         for bucket in by_name.values():
             bucket.sort(key=lambda e: (not e.is_active, -e.year_sort))
+        for bucket in by_initials.values():
+            bucket.sort(key=lambda e: (not e.is_active, -e.year_sort))
+
+        # Index curated alias keys so typos in real shortcuts (e.g. "Arbitraton Act") resolve cleanly.
+        alias_entries: list[_AliasEntry] = []
+        alias_trigram_postings: dict[str, list[int]] = {}
+        for alias_raw, target_id in ACT_ALIASES.items():
+            pos = id_to_pos.get(target_id.upper())
+            if pos is None:
+                continue
+            a_norm = normalize_act_name_with_year(alias_raw)
+            if not a_norm:
+                continue
+            a_tris = _char_trigrams(a_norm)
+            a_idx = len(alias_entries)
+            alias_entries.append(
+                _AliasEntry(
+                    alias_norm=a_norm,
+                    entry_pos=pos,
+                    tokens=frozenset(a_norm.split()),
+                    trigram_count=len(a_tris),
+                )
+            )
+            for tg in a_tris:
+                alias_trigram_postings.setdefault(tg, []).append(a_idx)
 
         self.entries = tuple(entries)
         self.by_id = by_id
         self.by_name_year = by_name_year
         self.by_name = by_name
+        self.by_initials = by_initials
         # Convert postings to compact tuples after construction.
         self.trigram_postings = {k: tuple(v) for k, v in trigram_postings.items()}
+        self.alias_entries = tuple(alias_entries)
+        self.alias_trigram_postings = {k: tuple(v) for k, v in alias_trigram_postings.items()}
 
 
 _ACT_INDEX_LOCK = threading.Lock()
@@ -222,12 +283,14 @@ register_reset_callback(_reset_act_index)
 
 def _get_act_index(conn: sqlite3.Connection) -> _ActIndex:
     global _ACT_INDEX_CACHE
+    gen = get_generation()
     cached = _ACT_INDEX_CACHE
-    if cached is not None and cached.conn is conn:
+    if cached is not None and cached.generation == gen:
         return cached
     with _ACT_INDEX_LOCK:
-        if _ACT_INDEX_CACHE is None or _ACT_INDEX_CACHE.conn is not conn:
-            _ACT_INDEX_CACHE = _ActIndex(conn)
+        gen = get_generation()
+        if _ACT_INDEX_CACHE is None or _ACT_INDEX_CACHE.generation != gen:
+            _ACT_INDEX_CACHE = _ActIndex(conn, gen)
         return _ACT_INDEX_CACHE
 
 
@@ -290,18 +353,33 @@ def resolve_act(query: str, *, top_k: int = 5) -> list[dict]:
             _push(entry.act_id, 1.0, "act_id")
             return _hydrate_acts(conn, picked[:top_k])
 
-    # 2. Curated alias match (O(1))
-    alias_id = ACT_ALIASES.get(low) or ACT_ALIASES.get(norm_yr) or ACT_ALIASES.get(norm)
+    # 2. Curated alias match (O(1)) — respect explicit year (e.g. "Consumer Protection Act, 1986")
+    has_year = any(tok.isdigit() and len(tok) == 4 for tok in norm_yr.split())
+    alias_id = (
+        ACT_ALIASES.get(low)
+        or ACT_ALIASES.get(norm_yr)
+        or (None if has_year else ACT_ALIASES.get(norm))
+    )
     if alias_id and alias_id.upper() in idx.by_id:
         _push(idx.by_id[alias_id.upper()].act_id, 1.0, "alias")
         if len(picked) >= top_k:
             return _hydrate_acts(conn, picked[:top_k])
 
-    # 3. Exact normalized name with year, then without year (O(1))
-    for entry in idx.by_name_year.get(norm_yr, ()):
+    # 3. Exact normalized name with year; also check (name_norm, year) when title omits year.
+    yr_matches = idx.by_name_year.get(norm_yr, ())
+    for entry in yr_matches:
         _push(entry.act_id, 0.99, "exact_name_year")
         if len(picked) >= top_k:
             return _hydrate_acts(conn, picked[:top_k])
+
+    if has_year and not yr_matches:
+        yr_tokens = [int(tok) for tok in norm_yr.split() if tok.isdigit() and len(tok) == 4]
+        yr_val = yr_tokens[-1]
+        for entry in idx.by_name.get(norm, ()):
+            if entry.year_sort == yr_val:
+                _push(entry.act_id, 0.99, "exact_name_year")
+                if len(picked) >= top_k:
+                    return _hydrate_acts(conn, picked[:top_k])
 
     for entry in idx.by_name.get(norm, ()):
         _push(entry.act_id, 0.97, "exact_name")
@@ -376,6 +454,7 @@ def resolve_act(query: str, *, top_k: int = 5) -> list[dict]:
         sm_base = difflib.SequenceMatcher(None, "", norm)
         sm_yr = difflib.SequenceMatcher(None, "", norm_yr)
         same_query = norm == norm_yr
+        fuzzy_best: dict[int, tuple[float, str]] = {}
 
         for _, pos in top_cands:
             e = entries[pos]
@@ -403,16 +482,68 @@ def resolve_act(query: str, *, top_k: int = 5) -> list[dict]:
 
             if best >= 0.45:
                 final_score = min(best + boost, 0.96)
-                item = (final_score, e.year_sort, -order_idx, "fuzzy", e.act_id)
-                order_idx += 1
-                if len(heap) < need:
-                    heapq.heappush(heap, item)
-                elif item > heap[0]:
-                    heapq.heapreplace(heap, item)
+                prev = fuzzy_best.get(pos)
+                if prev is None or final_score > prev[0]:
+                    fuzzy_best[pos] = (final_score, "fuzzy")
+
+        # 4c. Fuzzy match against indexed ACT_ALIASES keys (e.g. "Arbitraton Act")
+        alias_counts: dict[int, int] = {}
+        alias_postings = idx.alias_trigram_postings
+        q_alias_tris = _char_trigrams(norm_yr)
+        for tg in q_alias_tris:
+            plist = alias_postings.get(tg)
+            if plist is None:
+                continue
+            for a_idx in plist:
+                alias_counts[a_idx] = alias_counts.get(a_idx, 0) + 1
+
+        q_alias_tri_n = len(q_alias_tris)
+        alias_cands: list[tuple[float, int]] = []
+        alias_entries = idx.alias_entries
+        tokens_yr = frozenset(norm_yr.split())
+        for a_idx, shared in alias_counts.items():
+            ae = alias_entries[a_idx]
+            if ae.entry_pos in sub_seen or entries[ae.entry_pos].act_id in seen:
+                continue
+            denom = q_alias_tri_n + ae.trigram_count
+            dice = (2.0 * shared) / denom if denom else 0.0
+            if dice >= 0.25 or (tokens_yr and (tokens_yr & ae.tokens)):
+                alias_cands.append((dice, a_idx))
+        alias_cands.sort(reverse=True)
+        for _, a_idx in alias_cands[:max_fuzzy]:
+            ae = alias_entries[a_idx]
+            e = entries[ae.entry_pos]
+            boost = 0.02 if e.is_active else 0.0
+            sm_yr.set_seq1(ae.alias_norm)
+            if sm_yr.real_quick_ratio() >= 0.50 and sm_yr.quick_ratio() >= 0.50:
+                s_alias = sm_yr.ratio()
+                if s_alias >= 0.50:
+                    final_score = min(s_alias + boost, 0.96)
+                    prev = fuzzy_best.get(ae.entry_pos)
+                    if prev is None or final_score > prev[0]:
+                        fuzzy_best[ae.entry_pos] = (final_score, "alias_fuzzy")
+
+        for pos, (final_score, mtype) in fuzzy_best.items():
+            e = entries[pos]
+            item = (final_score, e.year_sort, -order_idx, mtype, e.act_id)
+            order_idx += 1
+            if len(heap) < need:
+                heapq.heappush(heap, item)
+            elif item > heap[0]:
+                heapq.heapreplace(heap, item)
 
         heap.sort(key=lambda x: (-x[0], -x[1], -x[2]))
         for final_score, _, _, mtype, aid in heap:
             _push(aid, final_score, mtype)
+
+    # 5. Low-priority auto-generated initials fallback (resolve_act() ONLY; never get_act()).
+    #    Scored strictly below the 0.45 fuzzy cutoff so result order stays descending
+    #    and top_k=1 agrees with top_k=10.
+    if len(picked) < top_k and norm and " " not in norm and norm.isalpha() and len(norm) >= 3:
+        for entry in idx.by_initials.get(norm, ()):
+            _push(entry.act_id, 0.44 if entry.is_active else 0.42, "initials")
+            if len(picked) >= top_k:
+                break
 
     return _hydrate_acts(conn, picked[:top_k])
 
@@ -620,21 +751,29 @@ def get_section(
 
 def get_sections(
     act: str,
-    section_numbers: Sequence[int | str],
+    section_numbers: int | str | Sequence[int | str],
     *,
     strict: bool = False,
     prefer_active: bool = True,
 ) -> list[dict]:
-    """Batch-fetch multiple sections from an Act while preserving input order.
+    """Batch-fetch one or more sections from an Act while preserving input order.
 
+    Accepts a single ``int``/``str`` (e.g. ``"103"`` — never iterated character
+    by character) or a sequence of section numbers, always returning ``list[dict]``.
     When ``strict=False`` (default), missing section numbers are silently skipped.
     When ``strict=True``, raises ``SectionNotFoundError`` listing all missing numbers.
     """
+    if isinstance(section_numbers, bool):
+        raise TypeError("section_numbers must be an int, str, or sequence of section numbers, not bool.")
+    if isinstance(section_numbers, (int, str)):
+        items: Sequence[int | str] = [section_numbers]
+    else:
+        items = section_numbers
     meta = get_act(act, prefer_active=prefer_active)
     conn = get_connection()
     found: list[dict] = []
     missing: list[str] = []
-    for sn in section_numbers:
+    for sn in items:
         row = _lookup_single_section(conn, meta["act_id"], sn)
         if row is not None:
             found.append(_row_to_section(row))
@@ -910,6 +1049,205 @@ def compare_sections(
     return out
 
 
+def _act_summary(row: sqlite3.Row) -> dict:
+    return {
+        "act_id": row["act_id"],
+        "act_name": row["act_name"],
+        "year": row["year"],
+        "status": row["status"],
+    }
+
+
+def get_act_lineage(act: str, *, prefer_active: bool = True) -> dict:
+    """Return forward and reverse repeal/replacement links for an Act.
+
+    Forward links come from the Act's ``repealed_by`` and ``replaced_by`` fields
+    (splitting parsed Central Act IDs into resolved Act summaries and any
+    ``unresolved_*_ids`` that lie outside the 917-Act corpus). Reverse links scan
+    the corpus for Acts whose notes reference this ``act_id``.
+    """
+    meta = get_act(act, prefer_active=prefer_active)
+    target_id = meta["act_id"]
+    conn = get_connection()
+
+    rep_ids = list(meta["repealed_by_refs"])
+    rpl_ids = list(meta["replaced_by_refs"])
+    lookup_ids = list(dict.fromkeys(rep_ids + rpl_ids))
+    summary_by_id: dict[str, dict] = {}
+    if lookup_ids:
+        placeholders = ",".join("?" for _ in lookup_ids)
+        rows = conn.execute(
+            f"SELECT act_id, act_name, year, status FROM acts WHERE act_id IN ({placeholders})",
+            lookup_ids,
+        ).fetchall()
+        summary_by_id = {r["act_id"]: _act_summary(r) for r in rows}
+
+    repealed_by_acts = [summary_by_id[i] for i in rep_ids if i in summary_by_id]
+    unresolved_repealed_by_ids = [i for i in rep_ids if i not in summary_by_id]
+    replaced_by_acts = [summary_by_id[i] for i in rpl_ids if i in summary_by_id]
+    unresolved_replaced_by_ids = [i for i in rpl_ids if i not in summary_by_id]
+
+    repeals: list[dict] = []
+    replaces: list[dict] = []
+    rev_rows = conn.execute(
+        """
+        SELECT act_id, act_name, year, status, repealed_by, replaced_by
+        FROM acts
+        WHERE (repealed_by IS NOT NULL AND repealed_by != '')
+           OR (replaced_by IS NOT NULL AND replaced_by != '')
+        ORDER BY year ASC, act_id ASC
+        """
+    ).fetchall()
+    for r in rev_rows:
+        if r["act_id"] == target_id:
+            continue
+        if target_id in parse_act_references(r["repealed_by"]):
+            repeals.append(_act_summary(r))
+        if target_id in parse_act_references(r["replaced_by"]):
+            replaces.append(_act_summary(r))
+
+    return {
+        "act_id": target_id,
+        "act_name": meta["act_name"],
+        "status": meta["status"],
+        "repealed_by": meta["repealed_by"],
+        "replaced_by": meta["replaced_by"],
+        "repealed_by_acts": repealed_by_acts,
+        "replaced_by_acts": replaced_by_acts,
+        "unresolved_repealed_by_ids": unresolved_repealed_by_ids,
+        "unresolved_replaced_by_ids": unresolved_replaced_by_ids,
+        "repeals": repeals,
+        "replaces": replaces,
+    }
+
+
+def get_supplementary(
+    act: str,
+    kind: str | None = None,
+    *,
+    auto_download: bool = True,
+    prefer_active: bool = True,
+    progress: bool = True,
+) -> dict:
+    """Fetch supplementary material from an Act's full JSON (0 MB added to core download).
+
+    Reads from the active local corpus ``acts/`` folder first (offline), then
+    the ``download_acts()`` cache, and finally downloads just that single Act
+    JSON on demand if ``auto_download=True``.
+
+    Parameters
+    ----------
+    act:
+        Act ID, acronym, or exact name.
+    kind:
+        Optional filter: ``"footnotes"``, ``"schedules"``, ``"annexures"``,
+        ``"appendices"``, or ``"forms"``.
+    auto_download:
+        If ``True`` (default), download the single Act JSON automatically when missing.
+    prefer_active:
+        Prefer the active statute when duplicate base names exist across years.
+    progress:
+        If ``True`` (default), print download status to ``sys.stderr``.
+    """
+    normalized_kind: str | None = None
+    if kind is not None:
+        normalized_kind = str(kind).strip().lower()
+        if normalized_kind not in VALID_SUPPLEMENTARY_KINDS:
+            valid_list = ", ".join(sorted(VALID_SUPPLEMENTARY_KINDS))
+            raise ValueError(
+                f"Unknown supplementary kind {kind!r}. Choose one of: {valid_list}."
+            )
+
+    meta = get_act(act, prefer_active=prefer_active)
+    payload, origin = load_act_json(
+        meta["act_id"],
+        meta.get("output_file"),
+        auto_download=auto_download,
+        progress=progress,
+    )
+    raw_sm = payload.get("supplementary_material")
+    sm = raw_sm if isinstance(raw_sm, dict) else {}
+    if normalized_kind is not None:
+        data = sm.get(normalized_kind)
+        return {
+            "act_id": meta["act_id"],
+            "act_name": meta["act_name"],
+            "status": meta["status"],
+            "source": origin,
+            "kind": normalized_kind,
+            "data": data if isinstance(data, (dict, list)) else {},
+        }
+
+    counts = {
+        k: len(sm[k]) if isinstance(sm.get(k), (dict, list)) else 0
+        for k in sorted(VALID_SUPPLEMENTARY_KINDS)
+    }
+    return {
+        "act_id": meta["act_id"],
+        "act_name": meta["act_name"],
+        "status": meta["status"],
+        "source": origin,
+        "counts": counts,
+        "supplementary_material": {
+            k: sm.get(k) if isinstance(sm.get(k), (dict, list)) else {}
+            for k in sorted(VALID_SUPPLEMENTARY_KINDS)
+        },
+    }
+
+
+def get_footnotes(
+    act: str,
+    *,
+    auto_download: bool = True,
+    prefer_active: bool = True,
+    progress: bool = True,
+) -> dict:
+    """Return all footnotes stored for an Act (Act-only; no ``section`` filter).
+
+    Footnotes in Parashar (2021)-derived Acts (774 of 917; 720 page-keyed) are
+    indexed by page rather than section number, so this returns the raw
+    ``footnotes`` dict from the Act's JSON file.
+    """
+    res = get_supplementary(
+        act,
+        kind="footnotes",
+        auto_download=auto_download,
+        prefer_active=prefer_active,
+        progress=progress,
+    )
+    return {
+        "act_id": res["act_id"],
+        "act_name": res["act_name"],
+        "status": res["status"],
+        "source": res["source"],
+        "footnotes": res["data"],
+    }
+
+
+def get_schedules(
+    act: str,
+    *,
+    auto_download: bool = True,
+    prefer_active: bool = True,
+    progress: bool = True,
+) -> dict:
+    """Return all schedules stored for an Act (Act-only; headings vary across Acts)."""
+    res = get_supplementary(
+        act,
+        kind="schedules",
+        auto_download=auto_download,
+        prefer_active=prefer_active,
+        progress=progress,
+    )
+    return {
+        "act_id": res["act_id"],
+        "act_name": res["act_name"],
+        "status": res["status"],
+        "source": res["source"],
+        "schedules": res["data"],
+    }
+
+
 def iter_chunks(
     *,
     active_only: bool = True,
@@ -1046,6 +1384,8 @@ def export(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     is_single_dict = isinstance(data, dict)
+    if not is_single_dict and not isinstance(data, list):
+        emit_status(f"Exporting stream to {out_path.name}...", enabled=progress)
     tmp_fd, tmp_name = tempfile.mkstemp(
         prefix=f".{out_path.name}.", suffix=".part", dir=str(out_path.parent)
     )

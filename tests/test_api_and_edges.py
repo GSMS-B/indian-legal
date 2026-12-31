@@ -8,6 +8,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -158,8 +159,12 @@ class TestV110CoreFeatures(unittest.TestCase):
                 ):
                     il.download(include_chunks=False, progress=True)
                 self.assertEqual(out.getvalue(), "")
+                self.assertIn("connecting to Hugging Face", err.getvalue())
                 self.assertIn("Done in", err.getvalue())
                 self.assertNotIn("%", err.getvalue())
+                manifest = json.loads((get_default_data_dir() / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["acts.jsonl"]["rows"], 200)
+                self.assertEqual(len(manifest["acts.jsonl"]["sha256"]), 64)
             finally:
                 if old_cache is not None:
                     os.environ["INDIAN_LEGAL_CACHE_DIR"] = old_cache
@@ -278,7 +283,7 @@ class TestApiAndEdgeCases(unittest.TestCase):
         cls._tmp.cleanup()
 
     def test_version_and_info_and_verify(self) -> None:
-        self.assertEqual(il.__version__, "1.1.0")
+        self.assertEqual(il.__version__, "1.2.0")
         info = il.info()
         self.assertTrue(info["downloaded"])
         self.assertTrue(info["index_ready"])
@@ -466,8 +471,253 @@ class TestApiAndEdgeCases(unittest.TestCase):
     def test_get_sections_preserves_order_and_strict(self) -> None:
         got = il.get_sections("BNS", [103, 999999, 101], strict=False)
         self.assertEqual([g["section_number"] for g in got], ["103", "101"])
+        # Single str/int MUST NOT iterate characters ("103" -> ["1", "0", "3"])
+        single_str = il.get_sections("BNS", "103", strict=True)
+        self.assertEqual([g["section_number"] for g in single_str], ["103"])
+        single_int = il.get_sections("BNS", 103, strict=True)
+        self.assertEqual([g["section_number"] for g in single_int], ["103"])
+        with self.assertRaises(TypeError):
+            il.get_sections("BNS", True)
         with self.assertRaises(il.SectionNotFoundError):
             il.get_sections("BNS", [103, 999999], strict=True)
+
+    def test_resolve_act_alias_fuzzy_and_initials(self) -> None:
+        hits = il.resolve_act("Arbitraton Act", top_k=5)
+        self.assertTrue(len(hits) >= 1)
+        self.assertEqual(hits[0]["act_id"], "1996-26", msg=f"Got: {hits[0]}")
+
+        # Explicit year MUST rank the exact historical Act #1 over a yearless newer alias
+        cpa86 = il.resolve_act("THE CONSUMER PROTECTION ACT, 1986", top_k=3)
+        self.assertEqual(cpa86[0]["act_id"], "1986-68", msg=f"Got: {cpa86}")
+
+        # Explicit year ALSO resolves Acts whose act_name omits the year
+        ra23 = il.resolve_act("Repealing and Amending Act, 2023", top_k=3)
+        self.assertEqual(ra23[0]["act_id"], "2023-37", msg=f"Got: {ra23}")
+
+        # Scores must stay strictly non-increasing even when initials fallback runs
+        for q in ("nicd", "icla", "hdp", "pocc", "crt"):
+            res = il.resolve_act(q, top_k=5)
+            scores = [r["score"] for r in res]
+            self.assertEqual(scores, sorted(scores, reverse=True), msg=f"Unsorted for {q}: {res}")
+
+        # Auto-generated initials fallback works in resolve_act() only (never get_act())
+        from indian_legal.api import _INITIALS_STOPWORDS
+        alias_keys = {k.lower() for k in ACT_ALIASES}
+        initials_counts: dict[str, list[str]] = {}
+        for a in il.list_acts():
+            from indian_legal.normalize import normalize_act_name
+            nn = normalize_act_name(a["act_name"])
+            ini = "".join(t[0] for t in nn.split() if t and t not in _INITIALS_STOPWORDS)
+            if len(ini) >= 4 and ini.isalpha() and ini not in alias_keys:
+                initials_counts.setdefault(ini, []).append(a["act_id"])
+        unique_ini = next((k, v[0]) for k, v in initials_counts.items() if len(v) == 1)
+        ini_query, expected_id = unique_ini
+        res_ini = il.resolve_act(ini_query, top_k=5)
+        self.assertTrue(any(r["act_id"] == expected_id for r in res_ini), msg=f"Initials {ini_query!r} missed {expected_id}: {res_ini}")
+        with self.assertRaises(il.ActNotFoundError):
+            il.get_act(ini_query)
+
+    def test_get_act_lineage_forward_reverse_and_unresolved(self) -> None:
+        ipc = il.get_act_lineage("IPC")
+        self.assertEqual(ipc["act_id"], "1860-45")
+        self.assertTrue(any(a["act_id"] == "2023-45" for a in ipc["replaced_by_acts"]))
+        self.assertEqual(ipc["unresolved_replaced_by_ids"], [])
+
+        bns = il.get_act_lineage("BNS")
+        self.assertTrue(any(a["act_id"] == "1860-45" for a in bns["replaces"]))
+
+        # Out-of-corpus repealing Act IDs are transparently reported as unresolved
+        rep_out = il.get_act_lineage("1952-74")
+        self.assertIn("2015-20", rep_out["unresolved_repealed_by_ids"])
+
+        # State Act replacement retains raw text with empty parsed Central IDs
+        delhi = il.get_act_lineage("1972-35")
+        self.assertIn("Delhi Act 3 of 2004", delhi["replaced_by"])
+        self.assertEqual(delhi["replaced_by_acts"], [])
+
+    def test_supplementary_footnotes_schedules_offline_and_validation(self) -> None:
+        supp = il.get_supplementary("IPC")
+        self.assertEqual(supp["act_id"], "1860-45")
+        self.assertEqual(supp["source"], "local_corpus")
+        self.assertTrue(supp["counts"]["footnotes"] > 0)
+
+        fn = il.get_footnotes("IPC")
+        self.assertEqual(fn["act_id"], "1860-45")
+        self.assertTrue(len(fn["footnotes"]) > 0)
+
+        sc = il.get_schedules("COI")
+        self.assertEqual(sc["act_id"], "CONSTITUTION-1950")
+        self.assertTrue(len(sc["schedules"]) > 0)
+
+        with self.assertRaises(ValueError):
+            il.get_supplementary("IPC", kind="bogus")
+
+        # auto_download=False fails cleanly when Act JSON is absent locally & uncached
+        with tempfile.TemporaryDirectory() as synth_dir:
+            sd = Path(synth_dir)
+            row = il.get_act("BNS")
+            (sd / "acts.jsonl").write_text(json.dumps({
+                "act_id": row["act_id"],
+                "act_name": row["act_name"],
+                "year": row["year"],
+                "act_number": row["act_number"],
+                "status": row["status"],
+                "output_file": row["output_file"],
+                "total_sections": row["total_sections"],
+                "supplementary_counts": {},
+            }) + "\n", encoding="utf-8")
+            (sd / "sections.jsonl").write_text("", encoding="utf-8")
+            (sd / "mappings.jsonl").write_text("", encoding="utf-8")
+            old_cache = os.environ.get("INDIAN_LEGAL_CACHE_DIR")
+            with tempfile.TemporaryDirectory() as empty_cache:
+                try:
+                    os.environ["INDIAN_LEGAL_CACHE_DIR"] = empty_cache
+                    il.set_data_dir(sd)
+                    il.build_index(force=True, progress=False)
+                    with self.assertRaises(il.CorpusNotFoundError):
+                        il.get_footnotes("BNS", auto_download=False)
+                finally:
+                    if old_cache is not None:
+                        os.environ["INDIAN_LEGAL_CACHE_DIR"] = old_cache
+                    il.set_data_dir(LOCAL_CORPUS_DIR)
+                    il.build_index(force=False, progress=False)
+
+    def test_single_pass_verify_and_manifest_info_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_cache = os.environ.get("INDIAN_LEGAL_CACHE_DIR")
+            try:
+                _reset_custom_data_dir()
+                os.environ["INDIAN_LEGAL_CACHE_DIR"] = tmp
+                dd = get_default_data_dir()
+                dd.mkdir(parents=True, exist_ok=True)
+                import hashlib
+                manifest = {}
+                for fn in CORE_FILES:
+                    data = (b'{"act_id":"2023-45"}\n' * 3) if fn == "acts.jsonl" else b'{"ok":1}\n'
+                    (dd / fn).write_bytes(data)
+                    manifest[fn] = {
+                        "size": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "rows": 999,  # sentinel proves info() trusts manifest when size matches
+                    }
+                (dd / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                self.assertEqual(il.info()["counts"]["acts"], 999)
+                self.assertTrue(il.verify(progress=False)["ok"])
+                # Corrupt bytes of same length -> single-pass verify catches SHA-256 mismatch
+                bad = b'{"act_id":"2023-46"}\n' * 3
+                (dd / "acts.jsonl").write_bytes(bad)
+                rep = il.verify(progress=False)
+                self.assertFalse(rep["ok"])
+                self.assertTrue(any("SHA-256 mismatch" in e for e in rep["errors"]))
+            finally:
+                if old_cache is not None:
+                    os.environ["INDIAN_LEGAL_CACHE_DIR"] = old_cache
+                else:
+                    os.environ.pop("INDIAN_LEGAL_CACHE_DIR", None)
+                il.set_data_dir(LOCAL_CORPUS_DIR)
+
+    def test_thread_safety_across_generation_reset(self) -> None:
+        from indian_legal.db import reset_connections
+
+        errors: list[Exception] = []
+        results: list[str] = []
+        lock = threading.Lock()
+
+        def worker(idx: int) -> None:
+            try:
+                for step in range(8):
+                    if idx == 0 and step == 4:
+                        reset_connections()
+                    sec = il.get_section("BNS", 103)
+                    with lock:
+                        results.append(sec["section_number"])
+            except Exception as exc:
+                with lock:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [], msg=f"Thread errors: {errors}")
+        self.assertEqual(len(results), 48)
+        self.assertTrue(all(r == "103" for r in results))
+
+    def test_shared_act_index_pruned_handles_and_cold_start_lock(self) -> None:
+        from indian_legal import api, db
+
+        # 1. Two threads calling resolve_act() share the exact same _ActIndex object
+        idx_ids: list[int] = []
+
+        def grab_idx() -> None:
+            conn = db.get_connection()
+            idx_ids.append(id(api._get_act_index(conn)))
+
+        t1 = threading.Thread(target=grab_idx)
+        t2 = threading.Thread(target=grab_idx)
+        t1.start()
+        t1.join()
+        t2.start()
+        t2.join()
+        self.assertEqual(len(idx_ids), 2)
+        self.assertEqual(idx_ids[0], idx_ids[1])
+
+        # 2. Exited-thread handles are pruned on subsequent get_connection() calls
+        for _ in range(5):
+            tw = threading.Thread(target=db.get_connection)
+            tw.start()
+            tw.join()
+        # One call from a fresh thread triggers pruning of all dead threads above
+        t_prune = threading.Thread(target=db.get_connection)
+        t_prune.start()
+        t_prune.join()
+        dead_left = sum(
+            1 for tref, _ in db._TRACKED_HANDLES if tref() is None or not tref().is_alive()
+        )
+        # Only the just-finished t_prune thread can still be pending next prune
+        self.assertLessEqual(dead_left, 1, msg=f"Leaked dead handles: {dead_left}")
+
+        # 3. Cold-start concurrent get_connection() builds the missing index cleanly once
+        old_cache = os.environ.get("INDIAN_LEGAL_CACHE_DIR")
+        with tempfile.TemporaryDirectory() as fresh_cache:
+            try:
+                os.environ["INDIAN_LEGAL_CACHE_DIR"] = fresh_cache
+                db.reset_connections()
+                cold_errors: list[Exception] = []
+                build_calls = 0
+                build_lock = threading.Lock()
+                real_build = db.build_index
+
+                def spy_build(*args, **kwargs):
+                    nonlocal build_calls
+                    with build_lock:
+                        build_calls += 1
+                    return real_build(*args, **kwargs)
+
+                def cold_worker() -> None:
+                    try:
+                        sec = il.get_section("BNS", 103)
+                        assert sec["section_number"] == "103"
+                    except Exception as exc:
+                        cold_errors.append(exc)
+
+                with mock.patch("indian_legal.db.build_index", side_effect=spy_build):
+                    workers = [threading.Thread(target=cold_worker) for _ in range(4)]
+                    for w in workers:
+                        w.start()
+                    for w in workers:
+                        w.join()
+                self.assertEqual(cold_errors, [], msg=f"Cold-start errors: {cold_errors}")
+                self.assertEqual(build_calls, 1, msg=f"Expected 1 build, got {build_calls}")
+                db.reset_connections()
+            finally:
+                if old_cache is not None:
+                    os.environ["INDIAN_LEGAL_CACHE_DIR"] = old_cache
+                else:
+                    os.environ.pop("INDIAN_LEGAL_CACHE_DIR", None)
+                il.set_data_dir(LOCAL_CORPUS_DIR)
+                db.get_connection()
 
     def test_chapter_normalization_and_no_chapter_acts(self) -> None:
         ch = il.get_chapter("BNS", "Chapter VI")

@@ -10,10 +10,30 @@ This project follows [Semantic Versioning](https://semver.org/):
 
 | Package Version | Default Dataset Version | Summary |
 |---|---|---|
+| `1.2.x` | `v2.3.3` | 917 Acts (1838–2026), 40,679 sections, 47,988 chunks, 2,629 mappings |
 | `1.1.x` | `v2.3.3` | 917 Acts (1838–2026), 40,679 sections, 47,988 chunks, 2,629 mappings |
 | `1.0.x` | `v2.3.3` | 917 Acts (1838–2026), 40,679 sections, 47,988 chunks, 2,629 mappings |
 
 ---
+
+## [1.2.0] - 2026-12-31
+
+Default dataset: **`v2.3.3`** (no dataset changes; zero new runtime dependencies; 100% backwards-compatible with `1.1.0`).
+
+### Added
+- **Supplementary material tools** (`get_supplementary`, `get_footnotes`, `get_schedules`, plus `VALID_SUPPLEMENTARY_KINDS`): reads from the active local corpus `acts/` folder first (offline), then the `download_acts()` cache, and downloads only the single requested Act JSON on demand when `auto_download=True` (adds **0 MB** to the default download). Act-only (`footnotes` are page-keyed in 720 of 726 non-empty Acts; `schedules` use varied free-text headings across 374 Acts).
+- **Act lineage tool** (`get_act_lineage(act)`): returns forward links (`repealed_by`, `replaced_by`, resolved `*_acts`, and `unresolved_*_ids` outside the 917-Act corpus) and reverse links (`repeals`, `replaces`).
+- **Full CLI parity (10 new subcommands, 18 total):** `download-acts`, `verify`, `build-index`, `clear-cache` (safe dry-run default; requires `--yes` to delete), `resolve`, `chapters`, `lineage`, `footnotes`, `schedules`, and `supplementary`. Added `--status`, `--year-from`, and `--year-to` to `search`, `--no-index` to `download`, and copy-paste examples in `indian-legal --help`.
+- **Pro-package internals:** PEP 561 `src/indian_legal/py.typed` marker (+ `"Typing :: Typed"` classifier), `src/indian_legal/__main__.py` (`python -m indian_legal`), and thread-safe per-thread SQLite connections in `db.py` (`threading.local()` with a lock-protected generation counter).
+- **Mirror metadata links:** added `Dataset-InternetArchive` (`https://archive.org/details/indian-legal-central-acts-corpus`) and `MCP-Server` (`https://huggingface.co/spaces/GSMS-B/indian-legal-mcp`) to `pyproject.toml` `[project.urls]`.
+
+### Fixed & Improved
+- **`get_sections()` bare-string bug:** `get_sections("BNS", "103")` now wraps a single `int`/`str` into a 1-item list instead of iterating `"1"`, `"0"`, `"3"` (CLI `indian-legal get` now accepts 1 or more sections via `nargs="+"`).
+- **Fuzzy search across aliases & initials:** indexed all `ACT_ALIASES` keys inside `_ActIndex` (so typos like `"Arbitraton Act"` resolve to `1996-26`) and added a low-priority auto-generated initials fallback inside `resolve_act()` only (scored strictly below the fuzzy threshold so scores remain descending; never used in `get_act()`).
+- **Explicit-year precision in `resolve_act()`:** explicit-year queries like `"THE CONSUMER PROTECTION ACT, 1986"` skip yearless aliases so exact historical Acts rank `#1` (and when a title omits its year, `(name_norm, year)` matches entries like `"Repealing and Amending Act, 2023"` → `2023-37`).
+- **Shared thread-safe internals:** `_ActIndex` now validates against `db.get_generation()` (one shared index across all threads, zero pinned SQLite connections), cold-start `build_index()` is protected by double-checked `_BUILD_LOCK`, and exited-thread SQLite handles are pruned automatically inside `get_connection()`.
+- **No-freeze UX & single-pass hashing:** prints `Connecting to <mirror>...` on `stderr` before HTTP calls, computes SHA-256 and row counts in a single pass during `download()`, performs single-pass SHA-256 + JSONL validation in `verify()`, makes `info()` instant via cached `manifest.json` row counts or SQLite counts, prints a streaming notice before generator exports, and auto-builds the SQLite index at the end of `indian-legal download` (with `--no-index` opt-out).
+- **Redesigned `README.md`** for PyPI/GitHub with crisp spaced ANSI Shadow banner, centered badges, full ecosystem links, and collapsible BibTeX citations.
 
 ## [1.1.0] - 2026-12-29
 

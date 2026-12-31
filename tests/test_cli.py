@@ -7,9 +7,12 @@ import csv
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import indian_legal as il
 from indian_legal.cache import _reset_custom_data_dir
@@ -96,8 +99,116 @@ class TestCli(unittest.TestCase):
     def test_constitution_chapter_uses_art_prefix(self) -> None:
         code, out, _ = self._run_cli(["chapter", "COI", "PART III"])
         self.assertEqual(code, 0)
+        self.assertIn("Chapter III FUNDAMENTAL RIGHTS", out)
         self.assertIn("Art. 12:", out)
         self.assertNotIn("  s. 12:", out)
+
+    def test_python_m_invocation_and_help_epilog(self) -> None:
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+        proc = subprocess.run(
+            [sys.executable, "-m", "indian_legal", "--version"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("1.2.0", proc.stdout)
+
+        help_proc = subprocess.run(
+            [sys.executable, "-m", "indian_legal", "--help"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(help_proc.returncode, 0)
+        self.assertIn("Examples:", help_proc.stdout)
+        self.assertIn("indian-legal compare ipc_to_bns 302", help_proc.stdout)
+
+    def test_v120_cli_parity_commands(self) -> None:
+        # Multi-section get vs single-section get
+        code, out, _ = self._run_cli(["get", "BNS", "101", "103", "--json"])
+        self.assertEqual(code, 0)
+        multi = json.loads(out)
+        self.assertIsInstance(multi, list)
+        self.assertEqual([m["section_number"] for m in multi], ["101", "103"])
+
+        # resolve with alias typo
+        code, out, _ = self._run_cli(["resolve", "Arbitraton Act", "--top", "3", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)[0]["act_id"], "1996-26")
+
+        # chapters
+        code, out, _ = self._run_cli(["chapters", "BNS", "--json"])
+        self.assertEqual(code, 0)
+        self.assertTrue(len(json.loads(out)) > 5)
+
+        # lineage
+        code, out, _ = self._run_cli(["lineage", "IPC", "--json"])
+        self.assertEqual(code, 0)
+        self.assertTrue(any(a["act_id"] == "2023-45" for a in json.loads(out)["replaced_by_acts"]))
+
+        # footnotes / schedules / supplementary (offline from unified_corpus/acts/)
+        code, out, _ = self._run_cli(["footnotes", "IPC", "--no-download", "--json"])
+        self.assertEqual(code, 0)
+        self.assertTrue(len(json.loads(out)["footnotes"]) > 0)
+
+        code, out, _ = self._run_cli(["schedules", "COI", "--no-download", "--json"])
+        self.assertEqual(code, 0)
+        self.assertTrue(len(json.loads(out)["schedules"]) > 0)
+
+        code, out, _ = self._run_cli(["supplementary", "IPC", "--kind", "footnotes", "--no-download", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["kind"], "footnotes")
+
+        # search filters (--status, --year-from, --year-to)
+        code, out, _ = self._run_cli([
+            "search", "murder", "--status", "in_force",
+            "--year-from", "2020", "--year-to", "2026", "--top", "3", "--json",
+        ])
+        self.assertEqual(code, 0)
+        shits = json.loads(out)
+        self.assertTrue(len(shits) >= 1)
+        self.assertTrue(all(h["status"] == "in_force" and 2020 <= h["year"] <= 2026 for h in shits))
+
+        # verify & build-index
+        code, out, _ = self._run_cli(["verify", "--no-progress", "--json"])
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)["ok"])
+
+        code, out, _ = self._run_cli(["build-index", "--force", "--no-progress"])
+        self.assertEqual(code, 0)
+        self.assertIn("Search index ready:", out)
+
+        # clear-cache safe dry-run (must NOT delete temp cache)
+        code, out, _ = self._run_cli(["clear-cache", "--dry-run", "--json"])
+        self.assertEqual(code, 0)
+        dry = json.loads(out)
+        self.assertFalse(dry["removed"])
+        self.assertTrue(Path(dry["path"]).exists())
+
+        # download auto-builds index unless --no-index is passed
+        with (
+            mock.patch("indian_legal.cli.download", return_value=LOCAL_CORPUS_DIR) as m_dl,
+            mock.patch("indian_legal.cli.build_index") as m_idx,
+        ):
+            code, _, _ = self._run_cli(["download"])
+            self.assertEqual(code, 0)
+            m_dl.assert_called_once()
+            m_idx.assert_called_once_with(force=False, progress=True)
+
+            m_idx.reset_mock()
+            code, _, _ = self._run_cli(["download", "--no-index"])
+            self.assertEqual(code, 0)
+            m_idx.assert_not_called()
+
+        # download-acts wrapper
+        with mock.patch("indian_legal.cli.download_acts", return_value=[Path("bns.json")]):
+            code, out, _ = self._run_cli(["download-acts", "BNS", "--json"])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out), ["bns.json"])
 
     def test_cli_out_exports_and_limit_top_zero(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

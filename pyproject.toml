@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "indian-legal"
-version = "1.1.0"
+version = "1.2.0"
 description = "Fast offline Python library & CLI for 917 Indian Central Acts (1838-2026), 40,679 sections, 47,988 RAG chunks, and 2,629 old-to-new criminal law mappings."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -41,6 +41,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Text Processing :: Indexing",
+    "Typing :: Typed",
 ]
 dependencies = []
 
@@ -63,11 +64,16 @@ Issues = "https://github.com/GSMS-B/indian-legal/issues"
 Dataset-GitHub = "https://github.com/GSMS-B/indian-legal-central-acts-corpus"
 Dataset-HuggingFace = "https://huggingface.co/datasets/GSMS-B/indian-legal-central-acts-corpus"
 Dataset-Kaggle = "https://www.kaggle.com/datasets/gsmsb06/indian-legal-central-acts-corpus"
+Dataset-InternetArchive = "https://archive.org/details/indian-legal-central-acts-corpus"
 Zenodo-Corpus = "https://doi.org/10.5281/zenodo.25781126"
 Zenodo-KB = "https://doi.org/10.5281/zenodo.25677267"
+MCP-Server = "https://huggingface.co/spaces/GSMS-B/indian-legal-mcp"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+indian_legal = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -6,7 +6,9 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 import time
+import weakref
 from pathlib import Path
 
 from .cache import _register_db_reset, get_data_dir, get_index_path
@@ -19,28 +21,83 @@ from .normalize import (
 from .progress import ProgressBar, emit_status, format_size
 
 _SCHEMA_VERSION = "1"
-_CONN_CACHE: dict[str, sqlite3.Connection] = {}
-_ACTIVE_CONN: sqlite3.Connection | None = None
+_STATE_LOCK = threading.Lock()
+_BUILD_LOCK = threading.Lock()
+_GENERATION = 0
+_THREAD_LOCAL = threading.local()
+_TRACKED_HANDLES: list[tuple[weakref.ReferenceType[threading.Thread], sqlite3.Connection]] = []
 _API_RESET_CALLBACKS: list = []
+
+
+def get_generation() -> int:
+    """Return the current connection/index invalidation generation counter."""
+    with _STATE_LOCK:
+        return _GENERATION
+
+
+def _get_thread_conns() -> dict[str, sqlite3.Connection]:
+    """Return this thread's connection map, closing stale handles after a reset."""
+    with _STATE_LOCK:
+        current_gen = _GENERATION
+    local_gen = getattr(_THREAD_LOCAL, "generation", -1)
+    conns: dict[str, sqlite3.Connection] | None = getattr(_THREAD_LOCAL, "conns", None)
+    if conns is None or local_gen != current_gen:
+        if conns:
+            for conn in list(conns.values()):
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+            conns.clear()
+        conns = {}
+        _THREAD_LOCAL.conns = conns
+        _THREAD_LOCAL.generation = current_gen
+        _THREAD_LOCAL.active_conn = None
+    return conns
 
 
 def register_reset_callback(callback) -> None:
     """Register a hook cleared whenever SQLite connections are reset."""
-    if callback not in _API_RESET_CALLBACKS:
-        _API_RESET_CALLBACKS.append(callback)
+    with _STATE_LOCK:
+        if callback not in _API_RESET_CALLBACKS:
+            _API_RESET_CALLBACKS.append(callback)
 
 
 def reset_connections() -> None:
-    """Close any open cached SQLite connections and clear dependent caches."""
-    global _ACTIVE_CONN
-    _ACTIVE_CONN = None
-    for conn in list(_CONN_CACHE.values()):
+    """Close this thread's and dead threads' SQLite handles; signal live threads to reopen."""
+    global _GENERATION
+    me = threading.current_thread()
+    to_close: list[sqlite3.Connection] = []
+    with _STATE_LOCK:
+        _GENERATION += 1
+        current_gen = _GENERATION
+        callbacks = list(_API_RESET_CALLBACKS)
+        still_live: list[tuple[weakref.ReferenceType[threading.Thread], sqlite3.Connection]] = []
+        for tref, conn in _TRACKED_HANDLES:
+            owner = tref()
+            if owner is None or owner is me or not owner.is_alive():
+                to_close.append(conn)
+            else:
+                still_live.append((tref, conn))
+        _TRACKED_HANDLES[:] = still_live
+    conns: dict[str, sqlite3.Connection] | None = getattr(_THREAD_LOCAL, "conns", None)
+    if conns:
+        to_close.extend(conns.values())
+        conns.clear()
+    _THREAD_LOCAL.conns = {}
+    _THREAD_LOCAL.active_conn = None
+    _THREAD_LOCAL.generation = current_gen
+    seen_ids: set[int] = set()
+    for conn in to_close:
+        cid = id(conn)
+        if cid in seen_ids:
+            continue
+        seen_ids.add(cid)
         try:
             conn.close()
         except sqlite3.Error:
             pass
-    _CONN_CACHE.clear()
-    for cb in list(_API_RESET_CALLBACKS):
+    for cb in callbacks:
         try:
             cb()
         except Exception:
@@ -148,7 +205,7 @@ def build_index(force: bool = False, *, progress: bool = True) -> Path:
     if idx_path.is_file() and not force:
         return idx_path
 
-    # Close existing cached handles so _ACTIVE_CONN never points to a closed database.
+    # Close cached handles and bump generation so dependent caches refresh cleanly.
     reset_connections()
 
     t0 = time.monotonic()
@@ -336,21 +393,67 @@ def build_index(force: bool = False, *, progress: bool = True) -> Path:
 
 
 def get_connection() -> sqlite3.Connection:
-    """Return a ready read-only-style SQLite connection (building index if needed)."""
-    global _ACTIVE_CONN
-    if _ACTIVE_CONN is not None:
-        return _ACTIVE_CONN
+    """Return a thread-local SQLite connection (building the index if needed)."""
+    conns = _get_thread_conns()
+    active: sqlite3.Connection | None = getattr(_THREAD_LOCAL, "active_conn", None)
+    if active is not None:
+        return active
     data_dir = get_data_dir(require_exists=True)
     idx_path = get_index_path(data_dir)
     key = str(idx_path)
-    conn = _CONN_CACHE.get(key)
+    conn = conns.get(key)
     if conn is not None:
-        _ACTIVE_CONN = conn
+        _THREAD_LOCAL.active_conn = conn
         return conn
     if not idx_path.is_file():
-        build_index(force=False)
-    conn = sqlite3.connect(str(idx_path))
+        with _BUILD_LOCK:
+            if not idx_path.is_file():
+                build_index(force=False)
+        # build_index() calls reset_connections(); refresh thread-local map.
+        conns = _get_thread_conns()
+    # Each thread owns its own connection; check_same_thread=False only lets
+    # reset_connections() close handles left behind by threads that have exited.
+    conn = sqlite3.connect(str(idx_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    _CONN_CACHE[key] = conn
-    _ACTIVE_CONN = conn
+    conns[key] = conn
+    _THREAD_LOCAL.active_conn = conn
+    owner_ref = weakref.ref(threading.current_thread())
+    dead_conns: list[sqlite3.Connection] = []
+    with _STATE_LOCK:
+        still_live: list[tuple[weakref.ReferenceType[threading.Thread], sqlite3.Connection]] = []
+        for tref, hconn in _TRACKED_HANDLES:
+            owner = tref()
+            if owner is None or not owner.is_alive():
+                dead_conns.append(hconn)
+            else:
+                still_live.append((tref, hconn))
+        still_live.append((owner_ref, conn))
+        _TRACKED_HANDLES[:] = still_live
+    for dconn in dead_conns:
+        try:
+            dconn.close()
+        except sqlite3.Error:
+            pass
     return conn
+
+
+def get_indexed_counts(idx_path: Path) -> dict[str, int] | None:
+    """Read row counts directly from an existing SQLite index without rebuilding it."""
+    if not idx_path.is_file():
+        return None
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(str(idx_path))
+        return {
+            "acts": int(conn.execute("SELECT COUNT(*) FROM acts").fetchone()[0]),
+            "sections": int(conn.execute("SELECT COUNT(*) FROM sections").fetchone()[0]),
+            "mappings": int(conn.execute("SELECT COUNT(*) FROM mappings").fetchone()[0]),
+        }
+    except sqlite3.Error:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
