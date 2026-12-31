@@ -925,12 +925,21 @@ def search(
     if year_to is not None:
         clauses.append("s.year <= ?")
         params.append(int(year_to))
+    exact_title = "" if raw_fts else " ".join(q.lower().split()).rstrip(".")
+    rank_expr = "bm25(sections_fts, 4.0, 1.0, 2.0)"
+    select_params: list = []
+    if exact_title:
+        rank_expr = (
+            "(bm25(sections_fts, 4.0, 1.0, 2.0) + "
+            "CASE WHEN lower(rtrim(trim(s.section_title), '.')) = ? THEN -100.0 ELSE 0.0 END)"
+        )
+        select_params.append(exact_title)
     params.append(int(top_k))
 
     sql = f"""
         SELECT
             s.*,
-            bm25(sections_fts, 4.0, 1.0, 2.0) AS rank_score,
+            {rank_expr} AS rank_score,
             snippet(sections_fts, 1, '[', ']', ' ... ', 24) AS match_snippet
         FROM sections_fts
         JOIN sections s ON s.id = sections_fts.rowid
@@ -939,7 +948,7 @@ def search(
         LIMIT ?
     """
     try:
-        rows = conn.execute(sql, params).fetchall()
+        rows = conn.execute(sql, select_params + params).fetchall()
     except sqlite3.OperationalError as exc:
         if raw_fts:
             raise ValueError(

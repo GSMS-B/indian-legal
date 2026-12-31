@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "indian-legal"
-version = "1.2.0"
+version = "1.3.0"
 description = "Fast offline Python library & CLI for 917 Indian Central Acts (1838-2026), 40,679 sections, 47,988 RAG chunks, and 2,629 old-to-new criminal law mappings."
 readme = "README.md"
 requires-python = ">=3.9"

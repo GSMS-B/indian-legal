@@ -1,4 +1,4 @@
-"""CLI tests for indian-legal v1.1.0 (unittest & pytest compatible)."""
+"""CLI tests for indian-legal (unittest & pytest compatible)."""
 
 from __future__ import annotations
 
@@ -114,7 +114,7 @@ class TestCli(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("1.2.0", proc.stdout)
+        self.assertIn("1.3.0", proc.stdout)
 
         help_proc = subprocess.run(
             [sys.executable, "-m", "indian_legal", "--help"],

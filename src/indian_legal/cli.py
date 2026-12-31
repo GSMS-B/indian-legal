@@ -89,7 +89,7 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=f"indian-legal {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=False)
 
     # 1. download
     p_dl = sub.add_parser("download", help="Download the corpus once and build the search index.")
@@ -234,6 +234,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     _ensure_utf8_stdout()
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.command is None:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            from .menu import run_menu
+
+            return run_menu()
+        parser.print_help()
+        return 2
 
     try:
         if args.command == "download":

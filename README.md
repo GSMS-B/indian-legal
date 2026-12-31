@@ -8,16 +8,16 @@
 
 ```text
 
-      ██╗ ██╗  ██╗ █████╗  ██╗  ████╗  ██╗  ██╗       ██╗    █████╗  █████╗   ████╗  ██╗
-      ██║ ███╗ ██║ ██╔═██╗ ██║ ██╔═██╗ ███╗ ██║       ██║    ██╔══╝ ██╔═══╝  ██╔═██╗ ██║
-      ██║ ████╗██║ ██║ ██║ ██║ ██████║ ████╗██║ ████╗ ██║    ████╗  ██║ ███╗ ██████║ ██║
-      ██║ ██╔████║ ██║ ██║ ██║ ██╔═██║ ██╔████║ ╚═══╝ ██║    ██╔═╝  ██║  ██║ ██╔═██║ ██║
-      ██║ ██║╚███║ █████╔╝ ██║ ██║ ██║ ██║╚███║       █████╗ █████╗ ╚█████╔╝ ██║ ██║ █████╗
-      ╚═╝ ╚═╝ ╚══╝ ╚════╝  ╚═╝ ╚═╝ ╚═╝ ╚═╝ ╚══╝       ╚════╝ ╚════╝  ╚════╝  ╚═╝ ╚═╝ ╚════╝
+        ██╗ ██╗  ██╗ █████╗  ██╗  ████╗  ██╗  ██╗       ██╗    █████╗  █████╗   ████╗  ██╗
+        ██║ ███╗ ██║ ██╔═██╗ ██║ ██╔═██╗ ███╗ ██║       ██║    ██╔══╝ ██╔═══╝  ██╔═██╗ ██║
+        ██║ ████╗██║ ██║ ██║ ██║ ██████║ ████╗██║ ████╗ ██║    ████╗  ██║ ███╗ ██████║ ██║
+        ██║ ██╔████║ ██║ ██║ ██║ ██╔═██║ ██╔████║ ╚═══╝ ██║    ██╔═╝  ██║  ██║ ██╔═██║ ██║
+        ██║ ██║╚███║ █████╔╝ ██║ ██║ ██║ ██║╚███║       █████╗ █████╗ ╚█████╔╝ ██║ ██║ █████╗
+        ╚═╝ ╚═╝ ╚══╝ ╚════╝  ╚═╝ ╚═╝ ╚═╝ ╚═╝ ╚══╝       ╚════╝ ╚════╝  ╚════╝  ╚═╝ ╚═╝ ╚════╝
 
-    ─────────────────────────────────────────────────────────────────────────────────────────
-            T H E   L A W   O F   I N D I A ,   I N   O N E   L O C A L   I M P O R T
-    ─────────────────────────────────────────────────────────────────────────────────────────
+      -----------------------------------------------------------------------------------------
+              T H E   L A W   O F   I N D I A ,   I N   O N E   L O C A L   I M P O R T
+      -----------------------------------------------------------------------------------------
 
 ```
 
@@ -59,7 +59,7 @@
 
 ---
 
-> **Current release:** `v1.2.0` &nbsp;|&nbsp; **Pinned corpus:** `v2.3.3` &nbsp;|&nbsp; **Zenodo DOI:** [`10.5281/zenodo.25781126`](https://doi.org/10.5281/zenodo.25781126) &nbsp;|&nbsp; **No API keys or accounts required.**
+> **Current release:** `v1.3.0` &nbsp;|&nbsp; **Pinned corpus:** `v2.3.3` &nbsp;|&nbsp; **Zenodo DOI:** [`10.5281/zenodo.25781126`](https://doi.org/10.5281/zenodo.25781126) &nbsp;|&nbsp; **No API keys or accounts required.**
 
 ## What You Get
 
@@ -177,9 +177,14 @@ print(len(splits["train"]), len(splits["val"]), len(splits["test"]))
 
 ## Command-Line Tool (`indian-legal`)
 
-Run via `indian-legal` — or `python -m indian_legal` if your `Scripts` folder is not on `PATH`:
+Run bare `indian-legal` (or `python -m indian_legal`) in an interactive terminal to launch the guided **interactive menu** — browse Acts, search sections, read chapters, compare old/new criminal codes, trace repeal lineage, inspect footnotes/schedules, download the corpus, and export results without memorizing flags. When stdin/stdout is piped or non-interactive, bare `indian-legal` prints help and exits cleanly with code `2`.
+
+Or call any of the 18 subcommands directly (use `python -m indian_legal` if your `Scripts` folder is not on `PATH`):
 
 ```bash
+# Interactive menu (TTY only)
+indian-legal                                                # opens guided terminal menu
+
 # Setup & maintenance
 indian-legal download                                       # downloads + builds search index (pass --no-index to skip)
 indian-legal download --no-chunks --no-progress             # core files only, silent stderr

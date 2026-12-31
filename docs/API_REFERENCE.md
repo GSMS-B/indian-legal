@@ -1,4 +1,4 @@
-# `indian-legal` v1.2.0 — Complete API Reference
+# `indian-legal` v1.3.0 — Complete API Reference
 
 Every public function (**25 total**), parameter, return structure, exception (**8 total**), and CLI subcommand (**18 total**) is documented below in plain English.
 
@@ -203,7 +203,7 @@ All exceptions inherit from `IndianLegalError`:
 
 ## 9. CLI Reference
 
-Run via `indian-legal` or `python -m indian_legal`. All CLI commands automatically configure UTF-8 output (safe on Windows PowerShell `cp1252`), send progress/export summaries to `stderr`, support `--json` and `--out` for scripting, and catch `IndianLegalError` / `ValueError` / `TypeError` to print a clean message with exit code `1`.
+Run via `indian-legal` or `python -m indian_legal`. Running with **no arguments** in an interactive terminal (both `stdin` and `stdout` are TTYs) launches the guided **interactive terminal menu** (`indian_legal.menu`); in non-TTY / piped environments it prints help and exits with code `2`. All 18 subcommands automatically configure UTF-8 output (safe on Windows PowerShell `cp1252`), send progress/export summaries to `stderr`, support `--json` and `--out` for scripting, and catch `IndianLegalError` / `ValueError` / `TypeError` to print a clean message with exit code `1`.
 
 ```bash
 indian-legal --version

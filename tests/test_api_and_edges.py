@@ -1,4 +1,4 @@
-"""Unit & edge-case tests for indian-legal v1.1.0 (unittest & pytest compatible)."""
+"""Unit & edge-case tests for indian-legal (unittest & pytest compatible)."""
 
 from __future__ import annotations
 
@@ -283,7 +283,7 @@ class TestApiAndEdgeCases(unittest.TestCase):
         cls._tmp.cleanup()
 
     def test_version_and_info_and_verify(self) -> None:
-        self.assertEqual(il.__version__, "1.2.0")
+        self.assertEqual(il.__version__, "1.3.0")
         info = il.info()
         self.assertTrue(info["downloaded"])
         self.assertTrue(info["index_ready"])
@@ -752,6 +752,22 @@ class TestApiAndEdgeCases(unittest.TestCase):
         self.assertTrue(all(h["act_id"] == "2023-46" for h in hits))
         active_hits = il.search("murder", active_only=True, top_k=10)
         self.assertTrue(all(h["status"] in il.ACTIVE_STATUSES for h in active_hits))
+
+        # Exact section-title ranking boost when raw_fts=False (raw_fts=True stays unboosted)
+        theft_hits = il.search("theft", act="BNS", top_k=5)
+        self.assertEqual(theft_hits[0]["section_number"], "303")
+        theft_scores = [h["score"] for h in theft_hits]
+        self.assertEqual(theft_scores, sorted(theft_scores, reverse=True))
+        self.assertGreater(theft_hits[0]["score"], 100.0)
+
+        murder_hits = il.search("punishment for murder", act="BNS", top_k=5)
+        self.assertEqual(murder_hits[0]["section_number"], "103")
+        murder_scores = [h["score"] for h in murder_hits]
+        self.assertEqual(murder_scores, sorted(murder_scores, reverse=True))
+        self.assertGreater(murder_hits[0]["score"], 100.0)
+
+        raw_theft = il.search("theft", act="BNS", top_k=5, raw_fts=True)
+        self.assertTrue(all(h["score"] < 100.0 for h in raw_theft))
 
     def test_map_and_compare_sections(self) -> None:
         m = il.map_section("ipc_to_bns", 302)

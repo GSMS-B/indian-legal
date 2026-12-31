@@ -10,11 +10,27 @@ This project follows [Semantic Versioning](https://semver.org/):
 
 | Package Version | Default Dataset Version | Summary |
 |---|---|---|
+| `1.3.x` | `v2.3.3` | 917 Acts (1838–2026), 40,679 sections, 47,988 chunks, 2,629 mappings |
 | `1.2.x` | `v2.3.3` | 917 Acts (1838–2026), 40,679 sections, 47,988 chunks, 2,629 mappings |
 | `1.1.x` | `v2.3.3` | 917 Acts (1838–2026), 40,679 sections, 47,988 chunks, 2,629 mappings |
 | `1.0.x` | `v2.3.3` | 917 Acts (1838–2026), 40,679 sections, 47,988 chunks, 2,629 mappings |
 
 ---
+
+## [1.3.0] - 2026-12-31
+
+Default dataset: **`v2.3.3`** (no dataset changes; zero new runtime dependencies; all 25 public functions and 18 CLI subcommands unchanged).
+
+### Added
+- **Guided interactive terminal menu** (`src/indian_legal/menu.py`, zero runtime dependencies): running bare `indian-legal` or `python -m indian_legal` in a TTY launches a responsive, color-aware menu covering search (with optional Act, active-only, and year filters), reading one or more sections, browsing chapters, comparing old vs. new criminal laws across all 6 directions, finding/browsing Acts, tracing repeal/replacement lineage, inspecting footnotes/schedules/forms, downloading/updating the corpus, and managing status/verification/index/cache — complete with pagination, two-step export prompts, and copyable CLI shortcuts. Non-TTY / piped invocations print help and exit with code `2`.
+  - Lazily imported from `cli.py` so existing subcommands (`indian-legal get BNS 103`, etc.) pay zero extra startup time.
+  - Responsive 3-tier header (`>= 94`, `58–93`, `< 58` columns) with safe Windows VT100 console detection (`ctypes`), `NO_COLOR`/`TERM=dumb` awareness, and pure ASCII fallback when stdout cannot encode box-drawing characters.
+- Unit & flow test suite in `tests/test_menu.py` (`unittest`-compatible).
+
+### Fixed
+- **Exact section-title ranking boost in `search()`:** when `raw_fts=False`, exact (case- and trailing-period-insensitive) section-title matches now rank first with a `+100.0` score boost (e.g. `search("theft", act="BNS")` puts s. 303 `#1`, `search("punishment for murder", act="BNS")` puts s. 103 `#1`). Non-exact BM25 scores and `raw_fts=True` remain unchanged; no index rebuild required.
+- **`README.md` PyPI caption rule alignment (Option A):** replaced the 89 Unicode `─` (`U+2500`) dashes with 89 plain ASCII `-` dashes so the caption stays centered inside the horizontal rules on PyPI as well as GitHub while preserving the 3D ANSI Shadow `INDIAN-LEGAL` logo.
+- Updated stale `v1.1.0` module docstrings in `tests/test_api_and_edges.py` and `tests/test_cli.py`.
 
 ## [1.2.0] - 2026-12-31
 
