@@ -72,7 +72,7 @@
 - **&#129302; Ready for RAG & machine learning:** **47,988 lossless chunks** tagged with snapshot dates and section statuses, plus safe `active_only` filtering and leakage-free `train_val_split()` grouped by Act.
 - **&#128161; Human-friendly lookups:** Use short acronyms (`BNS`, `IPC`, `DPDP`, `RTI`, `COI`, `SEBI`, and 100+ more), official names, Act IDs, or even misspelled names and aliases — works with integers or strings (`103`, `"103"`, `"s. 103"`, `"45-IA"`).
 - **&#128230; Zero runtime dependencies:** Pure Python (`sqlite3` + `fts5` built in, Python `3.9`–`3.13`), fully typed (`py.typed`), thread-safe for web apps (FastAPI/Streamlit), and callable via `indian-legal` or `python -m indian_legal`. No API keys — downloads directly from public **Hugging Face** (with **GitHub** fallback).
-- **&#128187; Kaggle-ready & single-Act downloads:** Point `set_data_dir()` at `/kaggle/input/indian-legal-central-acts-corpus/data` with zero re-downloading, or fetch only `BNS` / `["BNS", "BNSS", "BSA"]` with `download_acts()`.
+- **&#128187; Kaggle-ready & single-Act downloads:** Point `set_data_dir()` at `/kaggle/input/datasets/gsmsb06/indian-legal-central-acts-corpus/data` (older Kaggle notebooks may mount it at `/kaggle/input/indian-legal-central-acts-corpus/data` — copy the exact path from Kaggle's Input sidebar if unsure) with zero re-downloading, or fetch only `BNS` / `["BNS", "BNSS", "BSA"]` with `download_acts()`.
 - **&#128190; Built-in export & live feedback:** Save any result or streamed generator to `.json`, `.jsonl`, or `.csv` via `il.export()` or CLI `--out`. Live ASCII progress bars and status lines run on slow/network operations (written to `stderr` so `--json` pipes stay clean).
 
 ---
@@ -107,7 +107,9 @@ Or use it in **Kaggle Notebooks** without downloading:
 ```python
 import indian_legal as il
 
-il.set_data_dir("/kaggle/input/indian-legal-central-acts-corpus/data")
+il.set_data_dir("/kaggle/input/datasets/gsmsb06/indian-legal-central-acts-corpus/data")
+# Older Kaggle notebooks may mount it at:
+# il.set_data_dir("/kaggle/input/indian-legal-central-acts-corpus/data")
 ```
 
 Or download **only one Act or a group of Acts** (full JSON including footnotes & schedules):

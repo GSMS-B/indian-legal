@@ -143,7 +143,9 @@ def set_data_dir(path: str | Path) -> Path:
     if missing:
         raise CorpusNotFoundError(
             f"Directory {str(resolved)!r} is missing required files: {', '.join(missing)}. "
-            "For Kaggle datasets, use '/kaggle/input/indian-legal-central-acts-corpus/data'."
+            "For Kaggle datasets, use '/kaggle/input/datasets/gsmsb06/indian-legal-central-acts-corpus/data' "
+            "(older Kaggle notebooks may mount it at '/kaggle/input/indian-legal-central-acts-corpus/data' — "
+            "copy the exact path from Kaggle's Input sidebar if unsure)."
         )
     _CUSTOM_DATA_DIR = resolved
     if _ACTIVE_DB_RESET_CALLBACK is not None:

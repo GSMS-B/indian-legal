@@ -38,7 +38,7 @@ Downloads **one Act or a group of Acts** as full JSON files (which include `supp
   ```
 
 ### `set_data_dir(path)`
-Uses any existing folder containing `acts.jsonl`, `sections.jsonl`, and `mappings.jsonl` (for example `/kaggle/input/indian-legal-central-acts-corpus/data` or a local repo copy). The SQLite search index is **always** written inside a writable cache folder (`~/.cache/indian-legal/index/`), so read-only folders like Kaggle input mounts work without error.
+Uses any existing folder containing `acts.jsonl`, `sections.jsonl`, and `mappings.jsonl` (for example `/kaggle/input/datasets/gsmsb06/indian-legal-central-acts-corpus/data` — older Kaggle notebooks may still mount it at `/kaggle/input/indian-legal-central-acts-corpus/data`; copy the exact path from Kaggle's Input sidebar if unsure — or a local repo copy). The SQLite search index is **always** written inside a writable cache folder (`~/.cache/indian-legal/index/`), so read-only folders like Kaggle input mounts work without error.
 
 - **Environment variables also supported:** `INDIAN_LEGAL_DATA_DIR`, `INDIAN_LEGAL_CACHE_DIR`.
 - **Returns:** resolved `pathlib.Path`.
